@@ -25,7 +25,7 @@ input[type=range] { width:120px; vertical-align:middle; }
 <div id="controls">
 <button id="chooseBtn">🎵 Выбрать песню</button>
 <input id="fileInput" type="file" accept="audio/*">
-<button id="playBtn">▶️ Играть / ⏸ Пауза</button>
+<button id="playBtn">▶️ Играть</button>
 <label>Активные источники: <span id="activeCountVal">3</span></label>
 <input type="range" id="activeCountSlider" min="1" max="5" value="3">
 <label>Fade время (сек): <span id="fadeTimeVal">1.8</span></label>
@@ -38,12 +38,13 @@ input[type=range] { width:120px; vertical-align:middle; }
 let map, userMarker, audioCtx=null, source=null, selectedFile=null, isPlaying=false, paused=false;
 let activeCount=3, fadeTime=1.8;
 let osmWindows=[];
+let lastUpdate=0;
 
 // --- Карта ---
 map = L.map('map').setView([59.9343,30.3351],16);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
 userMarker = L.marker([59.9343,30.3351],{draggable:true}).addTo(map).bindPopup('Слушатель');
-userMarker.on('drag', e => updateActiveWindowsByUser({lat:e.latlng.lat,lng:e.latlng.lng}));
+userMarker.on('drag', e => requestAnimationFrame(() => updateActiveWindowsByUser({lat:e.latlng.lat,lng:e.latlng.lng})));
 
 // --- Вспомогательные ---
 function updateStatus(t){document.getElementById('status').textContent='Статус: '+t;}
@@ -52,11 +53,25 @@ function createPulsingIcon(color,active=true){return L.divIcon({className:'pulsi
 
 // --- WebAudio ---
 let convolverNode=null;
-// встроенный короткий IR (имитация улицы/дворов) в base64 (mono, 0.4 сек)
 const irBase64 = "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
 function loadIR(){
-    const bytes = Uint8Array.from(atob(irBase64),c=>c.charCodeAt(0));
-    audioCtx.decodeAudioData(bytes.buffer, buf => { convolverNode = audioCtx.createConvolver(); convolverNode.buffer = buf; });
+    try {
+        const bytes = Uint8Array.from(atob(irBase64), c => c.charCodeAt(0));
+        audioCtx.decodeAudioData(
+            bytes.buffer, 
+            buf => { 
+                convolverNode = audioCtx.createConvolver(); 
+                convolverNode.buffer = buf; 
+            }, 
+            err => { 
+                console.error('IR decode error:', err); 
+                updateStatus('Ошибка загрузки эффекта эха'); 
+            }
+        );
+    } catch (err) {
+        console.error('IR processing error:', err);
+        updateStatus('Ошибка обработки эффекта эха');
+    }
 }
 
 function connectSingleWindow(win){
@@ -81,7 +96,6 @@ function connectSingleWindow(win){
     source.connect(gain);
     gain.connect(lowpass);
 
-    // если Reverb загружен, подключаем через него
     if(convolverNode){
         lowpass.connect(convolverNode);
         convolverNode.connect(panner);
@@ -99,15 +113,19 @@ function connectSingleWindow(win){
 
 function updateActiveWindowsByUser(userPos){
     if(!audioCtx) return;
+    const now = performance.now();
+    if (now - lastUpdate < 100) return; // Ограничение частоты обновления
+    lastUpdate = now;
+
     osmWindows.forEach(w=>{w._dist=distanceMeters(userPos.lat,userPos.lng,w.lat,w.lng);});
     const sorted=osmWindows.slice().sort((a,b)=>a._dist-b._dist);
     const active=sorted.slice(0,activeCount);
-    const now=audioCtx.currentTime;
+    const audioNow=audioCtx.currentTime;
     osmWindows.forEach(w=>{
         if(!w._gain) return;
         const target=active.includes(w)?Math.max(0,Math.pow(Math.max(0,1-w._dist/250),1.2)):0;
-        w._gain.gain.cancelScheduledValues(now);
-        w._gain.gain.setTargetAtTime(target,now,fadeTime);
+        w._gain.gain.cancelScheduledValues(audioNow);
+        w._gain.gain.setTargetAtTime(target,audioNow,fadeTime);
 
         if(w._panner){
             let dx = (w.lat - userPos.lat)*1000 + (Math.random()-0.5)*2;
@@ -131,32 +149,64 @@ document.getElementById('fileInput').addEventListener('change', e => {
 });
 
 document.getElementById('playBtn').onclick = function(){
+    if (!window.AudioContext && !window.webkitAudioContext) {
+        updateStatus('Ваш браузер не поддерживает Web Audio API');
+        return;
+    }
     if(!selectedFile) return alert('Выберите файл');
     if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     loadIR();
     if(!source){
         const reader = new FileReader();
+        reader.onloadstart = () => updateStatus('Загрузка файла...');
         reader.onload = function(e){
-            audioCtx.decodeAudioData(e.target.result, function(buffer){
-                source = audioCtx.createBufferSource();
-                source.buffer = buffer;
-                source.loop = true;
+            audioCtx.decodeAudioData(
+                e.target.result, 
+                function(buffer){
+                    source = audioCtx.createBufferSource();
+                    source.buffer = buffer;
+                    source.loop = true;
 
-                osmWindows.forEach(win=>connectSingleWindow(win));
+                    osmWindows.forEach(win=>connectSingleWindow(win));
 
-                source.start();
-                isPlaying=true; paused=false;
-                updateStatus('Проигрывание: включено');
-                updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
-            }, function(err){ console.error('decodeAudioData error', err); });
+                    source.start();
+                    isPlaying=true; 
+                    paused=false;
+                    updateStatus('Проигрывание: включено');
+                    document.getElementById('playBtn').textContent = '⏸ Пауза';
+                    updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
+                }, 
+                function(err){
+                    console.error('decodeAudioData error', err);
+                    updateStatus('Ошибка декодирования аудио');
+                }
+            );
         };
+        reader.onloadend = () => updateStatus('Файл загружен');
+        reader.onerror = () => updateStatus('Ошибка загрузки файла');
         reader.readAsArrayBuffer(selectedFile);
-    } else if(paused){audioCtx.resume(); paused=false; updateStatus('Проигрывание: продолжено');}
-    else{audioCtx.suspend(); paused=true; updateStatus('Пауза');}
+    } else if(paused){
+        audioCtx.resume(); 
+        paused=false; 
+        updateStatus('Проигрывание: продолжено');
+        document.getElementById('playBtn').textContent = '⏸ Пауза';
+    } else {
+        audioCtx.suspend(); 
+        paused=true; 
+        updateStatus('Пауза');
+        document.getElementById('playBtn').textContent = '▶️ Играть';
+    }
 }
 
-document.getElementById('activeCountSlider').addEventListener('input', e => {activeCount=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=activeCount;updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
-document.getElementById('fadeTimeSlider').addEventListener('input', e => {fadeTime=parseFloat(e.target.value);document.getElementById('fadeTimeVal').textContent=fadeTime.toFixed(1);});
+document.getElementById('activeCountSlider').addEventListener('input', e => {
+    activeCount=parseInt(e.target.value);
+    document.getElementById('activeCountVal').textContent=activeCount;
+    updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
+});
+document.getElementById('fadeTimeSlider').addEventListener('input', e => {
+    fadeTime=parseFloat(e.target.value);
+    document.getElementById('fadeTimeVal').textContent=fadeTime.toFixed(1);
+});
 
 // --- Тестовые источники ---
 function createTestWindows(){
@@ -173,23 +223,7 @@ function createTestWindows(){
 // --- Инициализация ---
 createTestWindows();
 updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
-updateStatus('Тестовые источники созданы. Можно проигрывать музыку с эффектами эха для дальних источников.');
+updateStatus('Тестовые источники созданы. Можно проигрывать музыку с эффектами эха.');
 </script>
 </body>
 </html>
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
