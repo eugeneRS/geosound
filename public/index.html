@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8" />
-<title>GeoSound v6</title>
+<title>GeoSound v7</title>
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
 <style>
@@ -59,6 +59,7 @@ userMarker = L.marker([55.751244,37.618423],{draggable:true}).addTo(map).bindPop
 userMarker.on('drag',e=>{
     if(manualMode && isPlaying){
         updateActiveWindowsByUser({lat:e.latlng.lat, lng:e.latlng.lng});
+        maybeFetchBuildings({lat:e.latlng.lat, lng:e.latlng.lng});
     }
 });
 
@@ -69,21 +70,36 @@ function createPulsingIcon(color,active=true){return L.divIcon({className:'pulsi
 
 // --- OSM ---
 async function fetchBuildingsAround(pos){
-const lat=pos.lat,lon=pos.lng,around=SEARCH_RADIUS_METERS;
-const q=`[out:json][timeout:25];(way["building"](around:${around},${lat},${lon});node["amenity"~"cafe|restaurant|bar|pub|school|college|university|place_of_worship"](around:${around},${lat},${lon});way["amenity"~"cafe|restaurant|bar|pub|school|college|university|place_of_worship"](around:${around},${lat},${lon}););out center ${MAX_BUILDINGS_PER_QUERY};`;
-updateStatus('Запрос OSM...');
-try{const resp=await fetch(OVERPASS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:q});if(!resp.ok)throw new Error(resp.status);const data=await resp.json();return data.elements||[];}catch(e){console.error(e);updateStatus('Ошибка OSM');return[];}
+    const lat=pos.lat,lon=pos.lng,around=SEARCH_RADIUS_METERS;
+    const q=`[out:json][timeout:25];(way["building"](around:${around},${lat},${lon});node["amenity"~"cafe|restaurant|bar|pub|school|college|university|place_of_worship"](around:${around},${lat},${lon});way["amenity"~"cafe|restaurant|bar|pub|school|college|university|place_of_worship"](around:${around},${lat},${lon}););out center ${MAX_BUILDINGS_PER_QUERY};`;
+    updateStatus('Запрос OSM...');
+    try{
+        const resp=await fetch(OVERPASS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:q});
+        if(!resp.ok)throw new Error(resp.status);
+        const data=await resp.json();
+        return data.elements||[];
+    }catch(e){console.error(e);updateStatus('Ошибка OSM');return[];}
 }
 
 function mapOsmToType(elem){
-const t=elem.tags||{};
-if(t.amenity){if(/cafe|restaurant|bar|pub/i.test(t.amenity))return'cafe';if(/school|college|university/i.test(t.amenity))return'school';if(/place_of_worship/i.test(t.amenity))return'church';}
-if(t.building){if(/church|chapel|religious/i.test(t.building)||/place_of_worship/i.test(t['building:use']))return'church';if(/residential|house/i.test(t.building))return'house';if(/office/i.test(t.building))return'office';}
-return'street';
+    const t=elem.tags||{};
+    if(t.amenity){if(/cafe|restaurant|bar|pub/i.test(t.amenity))return'cafe';if(/school|college|university/i.test(t.amenity))return'school';if(/place_of_worship/i.test(t.amenity))return'church';}
+    if(t.building){if(/church|chapel|religious/i.test(t.building)||/place_of_worship/i.test(t['building:use']))return'church';if(/residential|house/i.test(t.building))return'house';if(/office/i.test(t.building))return'office';}
+    return'street';
 }
 
 function addOsdWindowsFromElements(elements){
-elements.forEach(el=>{let lat,lng;if(el.type==='node'){lat=el.lat;lng=el.lon;}else if(el.type==='way'&&el.center){lat=el.center.lat;lng=el.center.lon;}else return;if(osmWindows.some(w=>distanceMeters(w.lat,w.lng,lat,lng)<8))return;const type=mapOsmToType(el);const color=type==='house'?'blue':type==='cafe'?'green':type==='office'?'purple':type==='school'?'orange':'gold';const marker=L.marker([lat,lng],{icon:createPulsingIcon(color,false)}).addTo(map).bindPopup(type);osmWindows.push({lat,lng,type,marker,_connected:false,_gain:null,_panner:null});});
+    elements.forEach(el=>{
+        let lat,lng;
+        if(el.type==='node'){lat=el.lat;lng=el.lon;}
+        else if(el.type==='way'&&el.center){lat=el.center.lat;lng=el.center.lon;}
+        else return;
+        if(osmWindows.some(w=>distanceMeters(w.lat,w.lng,lat,lng)<8)) return;
+        const type=mapOsmToType(el);
+        const color=type==='house'?'blue':type==='cafe'?'green':type==='office'?'purple':type==='school'?'orange':'gold';
+        const marker=L.marker([lat,lng],{icon:createPulsingIcon(color,false)}).addTo(map).bindPopup(type);
+        osmWindows.push({lat,lng,type,marker,_connected:false,_gain:null,_panner:null});
+    });
 }
 
 // --- WebAudio ---
@@ -91,56 +107,76 @@ function makeImpulseReverb(decaySeconds=1.0){const rate=audioCtx.sampleRate;cons
 function createEffectChainForType(type){const input=audioCtx.createGain();let nodeChain=input;if(type==='house'){const f=audioCtx.createBiquadFilter();f.type='lowpass';f.frequency.value=2500;nodeChain.connect(f);nodeChain=f;}else if(type==='cafe'){const d=audioCtx.createDelay();d.delayTime.value=0.18;const fb=audioCtx.createGain();fb.gain.value=0.28;d.connect(fb);fb.connect(d);nodeChain.connect(d);nodeChain=d;const re=makeImpulseReverb(0.4);nodeChain.connect(re);nodeChain=re;}else if(type==='office'){}return {input:nodeChain,gain:input,panner:null};}
 function connectSourceToWindows(){if(!source)return;osmWindows.forEach(w=>{if(w._connected)return;const chain=createEffectChainForType(w.type);source.connect(chain.input);w._panner=chain.panner;w._gain=chain.gain;w._connected=true;});}
 function updateActiveWindowsByUser(userPos){
-if(!audioCtx)return;
-osmWindows.forEach(w=>{w._dist=distanceMeters(userPos.lat,userPos.lng,w.lat,w.lng);});
-const sorted=osmWindows.slice().sort((a,b)=>a._dist-b._dist);
-const active=sorted.slice(0,ACTIVE_COUNT);
-const now=audioCtx.currentTime;
-osmWindows.forEach(w=>{
-if(!w._gain) return;
-const target=active.includes(w)?Math.max(0,Math.pow(Math.max(0,1-w._dist/250),1.2)):0;
-w._gain.gain.cancelScheduledValues(now);
-w._gain.gain.setTargetAtTime(target,now,FADE_TIME);
-// обновляем пульс
-if(w.marker && w.marker._icon){const div=w.marker._icon.querySelector('.pulse');if(div){div.className='pulse'+(target>0?'':' inactive');}}});
+    if(!audioCtx)return;
+    osmWindows.forEach(w=>{w._dist=distanceMeters(userPos.lat,userPos.lng,w.lat,w.lng);});
+    const sorted=osmWindows.slice().sort((a,b)=>a._dist-b._dist);
+    const active=sorted.slice(0,ACTIVE_COUNT);
+    const now=audioCtx.currentTime;
+    osmWindows.forEach(w=>{
+        if(!w._gain) return;
+        const target=active.includes(w)?Math.max(0,Math.pow(Math.max(0,1-w._dist/250),1.2)):0;
+        w._gain.gain.cancelScheduledValues(now);
+        w._gain.gain.setTargetAtTime(target,now,FADE_TIME);
+        // обновляем пульс
+        if(w.marker && w.marker._icon){const div=w.marker._icon.querySelector('.pulse');if(div){div.className='pulse'+(target>0?'':' inactive');}}
+    });
 }
 
 // --- UI ---
 document.getElementById('chooseBtn').onclick=()=>document.getElementById('fileInput').click();
 document.getElementById('fileInput').addEventListener('change',e=>{const f=e.target.files&&e.target.files[0];if(f){selectedFile=f;updateStatus('Выбран: '+f.name);}});
 document.getElementById('playBtn').onclick=async()=>{
-if(!selectedFile)return alert('Выберите файл');
-if(!audioCtx)audioCtx=new(AudioContext||webkitAudioContext)();
-await audioCtx.resume();
-if(!source){const buf=await selectedFile.arrayBuffer();const audioBuffer=await audioCtx.decodeAudioData(buf);source=audioCtx.createBufferSource();source.buffer=audioBuffer;source.loop=true;connectSourceToWindows();source.start();isPlaying=true;paused=false;updateStatus('Проигрывание: включено');}else if(paused){audioCtx.resume();paused=false;updateStatus('Проигрывание: продолжено');}else{audioCtx.suspend();paused=true;updateStatus('Пауза');}}
+    if(!selectedFile)return alert('Выберите файл');
+    if(!audioCtx)audioCtx=new(AudioContext||webkitAudioContext)();
+    await audioCtx.resume();
+    if(!source){
+        const buf=await selectedFile.arrayBuffer();
+        const audioBuffer=await audioCtx.decodeAudioData(buf);
+        source=audioCtx.createBufferSource();
+        source.buffer=audioBuffer;
+        source.loop=true;
+        connectSourceToWindows();
+        source.start();
+        isPlaying=true;
+        paused=false;
+        updateStatus('Проигрывание: включено');
+        updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
+    }else if(paused){audioCtx.resume();paused=false;updateStatus('Проигрывание: продолжено');}else{audioCtx.suspend();paused=true;updateStatus('Пауза');}
+}
 
-document.getElementById('activeCountSlider').addEventListener('input',e=>{ACTIVE_COUNT=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=ACTIVE_COUNT;if(audioCtx&&isPlaying)updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
+document.getElementById('activeCountSlider').addEventListener('input',e=>{ACTIVE_COUNT=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=ACTIVE_COUNT;updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
 document.getElementById('fadeTimeSlider').addEventListener('input',e=>{FADE_TIME=parseFloat(e.target.value);document.getElementById('fadeTimeVal').textContent=FADE_TIME.toFixed(1);});
 
+// --- Режим ---
 document.getElementById('modeSelect').addEventListener('change',e=>{
-manualMode = e.target.value === 'manual';
-if(manualMode && watchID){navigator.geolocation.clearWatch(watchID); watchID = null; updateStatus('Ручное управление');}
-else if(!manualMode && !watchID){watchID = navigator.geolocation.watchPosition(handlePositionUpdate,err=>{console.error(err);updateStatus('Ошибка GPS');},{enableHighAccuracy:true,maximumAge:2000,timeout:10000});updateStatus('Геолокация');}
+    manualMode = e.target.value === 'manual';
+    if(manualMode && watchID){navigator.geolocation.clearWatch(watchID); watchID = null; updateStatus('Ручное управление'); maybeFetchBuildings({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});}
+    else if(!manualMode && !watchID){watchID = navigator.geolocation.watchPosition(handlePositionUpdate,err=>{console.error(err);updateStatus('Ошибка GPS');},{enableHighAccuracy:true,maximumAge:2000,timeout:10000});updateStatus('Геолокация');}
 });
 
 // --- Геолокация ---
 async function handlePositionUpdate(posObj){
-const lat=posObj.coords.latitude,lng=posObj.coords.longitude;
-const userPos={lat,lng};
-userMarker.setLatLng(userPos);
-map.setView(userPos,16);
-if(!lastQueryCenter || distanceMeters(lastQueryCenter.lat,lastQueryCenter.lng,userPos.lat,userPos.lng) > QUERY_MOVE_THRESHOLD){
-    lastQueryCenter=userPos;
-    updateStatus('Запрос OSM...');
-    const els=await fetchBuildingsAround(userPos);
-    if(els.length===0) updateStatus('Объекты не найдены');
-    else updateStatus('Найдено объектов: '+els.length);
-    addOsdWindowsFromElements(els);
+    const lat=posObj.coords.latitude,lng=posObj.coords.longitude;
+    const userPos={lat,lng};
+    userMarker.setLatLng(userPos);
+    map.setView(userPos,16);
+    maybeFetchBuildings(userPos);
     if(isPlaying) updateActiveWindowsByUser(userPos);
-}}
-if('geolocation' in navigator && !manualMode){
-    watchID = navigator.geolocation.watchPosition(handlePositionUpdate,err=>{console.error(err);updateStatus('Ошибка GPS');},{enableHighAccuracy:true,maximumAge:2000,timeout:10000});
-}else{updateStatus('Ручное управление');}
+}
+
+// --- Функция, чтобы при перемещении проверять, нужно ли делать новый fetch ---
+async function maybeFetchBuildings(userPos){
+    if(!lastQueryCenter || distanceMeters(lastQueryCenter.lat,lastQueryCenter.lng,userPos.lat,userPos.lng) > QUERY_MOVE_THRESHOLD){
+        lastQueryCenter=userPos;
+        const els=await fetchBuildingsAround(userPos);
+        if(els.length>0) addOsdWindowsFromElements(els);
+        updateActiveWindowsByUser(userPos);
+    }
+}
+
+// --- Инициализация ---
+maybeFetchBuildings({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
 </script>
 </body>
 </html>
+
