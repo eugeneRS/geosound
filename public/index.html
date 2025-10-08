@@ -17,12 +17,13 @@ label { font-size:13px; }
 input[type=range] { width:120px; vertical-align:middle; }
 #status { font-size:13px; color:#555; margin-left:8px; flex-basis:100%; }
 #fileInput{ display:none; }
+@keyframes pulse { 0% {transform:scale(0.8);opacity:0.6;} 50%{transform:scale(1.2);opacity:1;} 100%{transform:scale(0.8);opacity:0.6;} }
 </style>
 </head>
 <body>
 <div id="controls">
 <button id="chooseBtn">🎵 Выбрать песню</button>
-<input id="fileInput" type="file" accept="audio/*,video/*,*/*">
+<input id="fileInput" type="file" accept="audio/*">
 <button id="playBtn">▶️ Играть / ⏸ Пауза</button>
 <label>Активные источники: <span id="activeCountVal">1</span></label>
 <input type="range" id="activeCountSlider" min="1" max="5" value="1">
@@ -37,12 +38,11 @@ let map, userMarker, audioCtx=null, source=null, selectedFile=null, isPlaying=fa
 let activeCount=1, fadeTime=1.8;
 let osmWindows=[];
 
-// --- Инициализация карты ---
-map = L.map('map').setView([55.751244,37.618423],16);
+// --- Инициализация карты (центр Санкт-Петербурга) ---
+map = L.map('map').setView([59.9343,30.3351],16);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
-userMarker = L.marker([55.751244,37.618423],{draggable:true}).addTo(map).bindPopup('Слушатель');
-
-userMarker.on('drag',e=>{updateActiveWindowsByUser({lat:e.latlng.lat,lng:e.latlng.lng});});
+userMarker = L.marker([59.9343,30.3351],{draggable:true}).addTo(map).bindPopup('Слушатель');
+userMarker.on('drag', e => updateActiveWindowsByUser({lat:e.latlng.lat,lng:e.latlng.lng}));
 
 // --- Вспомогательные функции ---
 function updateStatus(t){document.getElementById('status').textContent='Статус: '+t;}
@@ -51,7 +51,7 @@ function createPulsingIcon(color,active=true){return L.divIcon({className:'pulsi
 
 // --- WebAudio ---
 function createEffectChain(){const input=audioCtx.createGain();return {input, gain:input};}
-function connectSingleWindow(win){if(win._connected || !source) return; const chain=createEffectChain(); source.connect(chain.input); win._gain=chain.gain; win._connected=true;}
+function connectSingleWindow(win){if(win._connected || !source) return; const chain=createEffectChain(); source.connect(chain.input); chain.gain.connect(audioCtx.destination); win._gain=chain.gain; win._connected=true;}
 function updateActiveWindowsByUser(userPos){
     if(!audioCtx) return;
     osmWindows.forEach(w=>{w._dist=distanceMeters(userPos.lat,userPos.lng,w.lat,w.lng);});
@@ -69,38 +69,46 @@ function updateActiveWindowsByUser(userPos){
 
 // --- UI ---
 document.getElementById('chooseBtn').onclick=()=>document.getElementById('fileInput').click();
-document.getElementById('fileInput').addEventListener('change',async e=>{
-    const f=e.target.files&&e.target.files[0];
-    if(f){selectedFile=f;updateStatus('Выбран: '+f.name);}
+document.getElementById('fileInput').addEventListener('change', e => {
+    const f = e.target.files && e.target.files[0];
+    if(f){selectedFile = f; updateStatus('Выбран: '+f.name);}
 });
-document.getElementById('playBtn').onclick=async()=>{
+
+// --- Play / Pause с гарантированным запуском на мобильных ---
+document.getElementById('playBtn').onclick = function(){
     if(!selectedFile) return alert('Выберите файл');
-    if(!audioCtx) audioCtx=new(AudioContext||webkitAudioContext)();
-    await audioCtx.resume();
+    if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     if(!source){
-        const buf=await selectedFile.arrayBuffer();
-        const audioBuffer=await audioCtx.decodeAudioData(buf);
-        source=audioCtx.createBufferSource();
-        source.buffer=audioBuffer;
-        source.loop=true;
-        osmWindows.forEach(win=>connectSingleWindow(win));
-        source.start();
-        isPlaying=true; paused=false;
-        updateStatus('Проигрывание: включено');
-        updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
-    }else if(paused){audioCtx.resume(); paused=false; updateStatus('Проигрывание: продолжено');}
+        const reader = new FileReader();
+        reader.onload = function(e){
+            audioCtx.decodeAudioData(e.target.result, function(buffer){
+                source = audioCtx.createBufferSource();
+                source.buffer = buffer;
+                source.loop = true;
+
+                // Подключаем к каждому источнику
+                osmWindows.forEach(win => connectSingleWindow(win));
+
+                source.start();
+                isPlaying=true; paused=false;
+                updateStatus('Проигрывание: включено');
+                updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
+            }, function(err){ console.error('decodeAudioData error', err); });
+        };
+        reader.readAsArrayBuffer(selectedFile);
+    } else if(paused){audioCtx.resume(); paused=false; updateStatus('Проигрывание: продолжено');}
     else{audioCtx.suspend(); paused=true; updateStatus('Пауза');}
 }
 
-document.getElementById('activeCountSlider').addEventListener('input',e=>{activeCount=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=activeCount;updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
-document.getElementById('fadeTimeSlider').addEventListener('input',e=>{fadeTime=parseFloat(e.target.value);document.getElementById('fadeTimeVal').textContent=fadeTime.toFixed(1);});
+document.getElementById('activeCountSlider').addEventListener('input', e => {activeCount=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=activeCount;updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
+document.getElementById('fadeTimeSlider').addEventListener('input', e => {fadeTime=parseFloat(e.target.value);document.getElementById('fadeTimeVal').textContent=fadeTime.toFixed(1);});
 
-// --- Создаём тестовые источники вручную ---
+// --- Тестовые источники вручную ---
 function createTestWindows(){
-    const pos=userMarker.getLatLng();
-    const offsets=[[0.0003,0.0003],[0.0003,-0.0003],[-0.0003,0.0003],[-0.0003,-0.0003],[0,0.0004]];
+    const pos = userMarker.getLatLng();
+    const offsets = [[0.0003,0.0003],[0.0003,-0.0003],[-0.0003,0.0003],[-0.0003,-0.0003],[0,0.0004]];
     offsets.forEach((off,i)=>{
-        const lat=pos.lat+off[0], lng=pos.lng+off[1];
+        const lat = pos.lat+off[0], lng = pos.lng+off[1];
         const color=['blue','green','purple','orange','gold'][i%5];
         const marker=L.marker([lat,lng],{icon:createPulsingIcon(color,false)}).addTo(map).bindPopup('Источник '+(i+1));
         osmWindows.push({lat,lng,type:'test',marker,_connected:false,_gain:null});
@@ -114,5 +122,7 @@ updateStatus('Тестовые источники созданы, можно п�
 </script>
 </body>
 </html>
+
+
 
 
