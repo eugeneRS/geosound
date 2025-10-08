@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8" />
-<title>GeoSound Test</title>
+<title>GeoSound Realistic Test</title>
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
 <style>
@@ -11,8 +11,8 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neu
 #controls { padding: 12px; background:#fafafa; display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
 button { padding:8px 12px; border-radius:8px; border:none; background:#007aff; color:#fff; font-size:15px; }
 button:active { opacity:.8; }
-.pulse { width:20px; height:20px; border-radius:50%; opacity:.8; animation:pulse 2s infinite; }
-.inactive { opacity:0.15; animation:none !important; }
+.pulse { width:24px; height:24px; border-radius:50%; opacity:.9; animation:pulse 2s infinite; border:2px solid #fff; }
+.inactive { opacity:0.4; animation:none !important; border:1px solid #ccc; }
 label { font-size:13px; }
 input[type=range] { width:120px; vertical-align:middle; }
 #status { font-size:13px; color:#555; margin-left:8px; flex-basis:100%; }
@@ -25,8 +25,8 @@ input[type=range] { width:120px; vertical-align:middle; }
 <button id="chooseBtn">🎵 Выбрать песню</button>
 <input id="fileInput" type="file" accept="audio/*">
 <button id="playBtn">▶️ Играть / ⏸ Пауза</button>
-<label>Активные источники: <span id="activeCountVal">1</span></label>
-<input type="range" id="activeCountSlider" min="1" max="5" value="1">
+<label>Активные источники: <span id="activeCountVal">3</span></label>
+<input type="range" id="activeCountSlider" min="1" max="5" value="3">
 <label>Fade время (сек): <span id="fadeTimeVal">1.8</span></label>
 <input type="range" id="fadeTimeSlider" min="0.5" max="5" step="0.1" value="1.8">
 <div id="status">Статус: готов</div>
@@ -35,10 +35,10 @@ input[type=range] { width:120px; vertical-align:middle; }
 <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
 <script>
 let map, userMarker, audioCtx=null, source=null, selectedFile=null, isPlaying=false, paused=false;
-let activeCount=1, fadeTime=1.8;
+let activeCount=3, fadeTime=1.8;
 let osmWindows=[];
 
-// --- Инициализация карты (центр Санкт-Петербурга) ---
+// --- Инициализация карты (Санкт-Петербург) ---
 map = L.map('map').setView([59.9343,30.3351],16);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
 userMarker = L.marker([59.9343,30.3351],{draggable:true}).addTo(map).bindPopup('Слушатель');
@@ -47,11 +47,35 @@ userMarker.on('drag', e => updateActiveWindowsByUser({lat:e.latlng.lat,lng:e.lat
 // --- Вспомогательные функции ---
 function updateStatus(t){document.getElementById('status').textContent='Статус: '+t;}
 function distanceMeters(lat1,lon1,lat2,lon2){const R=6371000;const toRad=a=>a*Math.PI/180;const dLat=toRad(lat2-lat1),dLon=toRad(lon2-lon1);const a=Math.sin(dLat/2)**2+Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;return 2*R*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));}
-function createPulsingIcon(color,active=true){return L.divIcon({className:'pulsing-icon '+(active?'':'inactive'),html:'<div class="pulse" style="background:'+color+'"></div>',iconSize:[20,20],iconAnchor:[10,10]});}
+function createPulsingIcon(color,active=true){return L.divIcon({className:'pulsing-icon '+(active?'':'inactive'),html:'<div class="pulse" style="background:'+color+'"></div>',iconSize:[24,24],iconAnchor:[12,12]});}
 
 // --- WebAudio ---
-function createEffectChain(){const input=audioCtx.createGain();return {input, gain:input};}
-function connectSingleWindow(win){if(win._connected || !source) return; const chain=createEffectChain(); source.connect(chain.input); chain.gain.connect(audioCtx.destination); win._gain=chain.gain; win._connected=true;}
+function connectSingleWindow(win){
+    if(win._connected || !source) return;
+
+    const gain = audioCtx.createGain();
+    const panner = audioCtx.createPanner();
+    panner.panningModel='HRTF';
+    panner.distanceModel='inverse';
+    panner.refDistance=1;
+    panner.maxDistance=500;
+    panner.rolloffFactor=2;
+
+    // Преобразуем lat/lng в X/Z
+    const userPos = userMarker.getLatLng();
+    const dx = (win.lat - userPos.lat)*1000;
+    const dz = (win.lng - userPos.lng)*1000;
+    panner.setPosition(dx,0,dz);
+
+    source.connect(gain);
+    gain.connect(panner);
+    panner.connect(audioCtx.destination);
+
+    win._gain = gain;
+    win._panner = panner;
+    win._connected = true;
+}
+
 function updateActiveWindowsByUser(userPos){
     if(!audioCtx) return;
     osmWindows.forEach(w=>{w._dist=distanceMeters(userPos.lat,userPos.lng,w.lat,w.lng);});
@@ -63,7 +87,17 @@ function updateActiveWindowsByUser(userPos){
         const target=active.includes(w)?Math.max(0,Math.pow(Math.max(0,1-w._dist/250),1.2)):0;
         w._gain.gain.cancelScheduledValues(now);
         w._gain.gain.setTargetAtTime(target,now,fadeTime);
-        if(w.marker && w.marker._icon){const div=w.marker._icon.querySelector('.pulse');if(div){div.className='pulse'+(target>0?'':' inactive');}}
+
+        if(w._panner){
+            const dx = (w.lat - userPos.lat)*1000;
+            const dz = (w.lng - userPos.lng)*1000;
+            w._panner.setPosition(dx,0,dz);
+        }
+
+        if(w.marker && w.marker._icon){
+            const div=w.marker._icon.querySelector('.pulse');
+            if(div){div.className='pulse'+(target>0?'':' inactive');}
+        }
     });
 }
 
@@ -74,7 +108,6 @@ document.getElementById('fileInput').addEventListener('change', e => {
     if(f){selectedFile = f; updateStatus('Выбран: '+f.name);}
 });
 
-// --- Play / Pause с гарантированным запуском на мобильных ---
 document.getElementById('playBtn').onclick = function(){
     if(!selectedFile) return alert('Выберите файл');
     if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
@@ -86,8 +119,7 @@ document.getElementById('playBtn').onclick = function(){
                 source.buffer = buffer;
                 source.loop = true;
 
-                // Подключаем к каждому источнику
-                osmWindows.forEach(win => connectSingleWindow(win));
+                osmWindows.forEach(win=>connectSingleWindow(win));
 
                 source.start();
                 isPlaying=true; paused=false;
@@ -103,7 +135,7 @@ document.getElementById('playBtn').onclick = function(){
 document.getElementById('activeCountSlider').addEventListener('input', e => {activeCount=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=activeCount;updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
 document.getElementById('fadeTimeSlider').addEventListener('input', e => {fadeTime=parseFloat(e.target.value);document.getElementById('fadeTimeVal').textContent=fadeTime.toFixed(1);});
 
-// --- Тестовые источники вручную ---
+// --- Создаём тестовые источники вручную ---
 function createTestWindows(){
     const pos = userMarker.getLatLng();
     const offsets = [[0.0003,0.0003],[0.0003,-0.0003],[-0.0003,0.0003],[-0.0003,-0.0003],[0,0.0004]];
@@ -111,17 +143,18 @@ function createTestWindows(){
         const lat = pos.lat+off[0], lng = pos.lng+off[1];
         const color=['blue','green','purple','orange','gold'][i%5];
         const marker=L.marker([lat,lng],{icon:createPulsingIcon(color,false)}).addTo(map).bindPopup('Источник '+(i+1));
-        osmWindows.push({lat,lng,type:'test',marker,_connected:false,_gain:null});
+        osmWindows.push({lat,lng,type:'test',marker,_connected:false,_gain:null,_panner:null});
     });
 }
 
 // --- Инициализация ---
 createTestWindows();
 updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
-updateStatus('Тестовые источники созданы, можно проигрывать музыку');
+updateStatus('Тестовые источники созданы. Можно проигрывать музыку с эффектами.');
 </script>
 </body>
 </html>
+
 
 
 
