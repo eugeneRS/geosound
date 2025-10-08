@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<title>GeoSound v4</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+<style>
+body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial; margin:0; }
+#map { height: 60vh; }
+#controls { padding: 12px; background:#fafafa; display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
+button { padding:8px 12px; border-radius:8px; border:none; background:#007aff; color:#fff; font-size:15px; }
+button:active { opacity:.8; }
+.pulse { width:20px; height:20px; border-radius:50%; opacity:.8; animation:pulse 2s infinite; }
+@keyframes pulse { 0% { transform:scale(0.8); opacity:.8 } 50% { transform:scale(1.6); opacity:.35 } 100% { transform:scale(0.8); opacity:.8 } }
+#status { font-size:13px; color:#555; margin-left:8px; flex-basis:100%; }
+#fileInput{ display:none; }
+label { font-size:13px; }
+input[type=range] { width:120px; vertical-align:middle; }
+</style>
+</head>
+<body>
+<div id="controls">
+<button id="chooseBtn">🎵 Выбрать песню</button>
+<input id="fileInput" type="file" accept="audio/*,video/*,*/*">
+<button id="playBtn">▶️ Играть / ⏸ Пауза</button>
+<label>Активные источники: <span id="activeCountVal">1</span></label>
+<input type="range" id="activeCountSlider" min="1" max="15" value="1">
+<label>Fade время (сек): <span id="fadeTimeVal">1.8</span></label>
+<input type="range" id="fadeTimeSlider" min="0.5" max="5" step="0.1" value="1.8">
+<div id="status">Статус: готов</div>
+</div>
+<div id="map"></div>
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+<script>
+const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
+const SEARCH_RADIUS_METERS = 200;
+const QUERY_MOVE_THRESHOLD = 100;
+const MAX_BUILDINGS_PER_QUERY = 80;
+let ACTIVE_COUNT = 1;
+let FADE_TIME = 1.8;
+let map,userMarker,audioCtx=null,source=null,selectedFile=null,isPlaying=false,paused=false,osmWindows=[],lastQueryCenter=null;
+
+map = L.map('map').setView([55.751244,37.618423],16);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
+userMarker = L.marker([55.751244,37.618423]).addTo(map).bindPopup('Ты здесь');
+
+function updateStatus(t){document.getElementById('status').textContent='Статус: '+t;}
+function createPulsingIcon(color){return L.divIcon({className:'pulsing-icon',html:'<div class="pulse" style="background:'+color+'"></div>',iconSize:[20,20],iconAnchor:[10,10]});}
+function distanceMeters(lat1,lon1,lat2,lon2){const R=6371000;const toRad=a=>a*Math.PI/180;const dLat=toRad(lat2-lat1),dLon=toRad(lon2-lon1);const a=Math.sin(dLat/2)**2+Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;return 2*R*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));}
+
+async function fetchBuildingsAround(pos){
+const lat=pos.lat,lon=pos.lng,around=SEARCH_RADIUS_METERS;
+const q=`[out:json][timeout:25];(way["building"](around:${around},${lat},${lon});node["amenity"~"cafe|restaurant|bar|pub|school|college|university|place_of_worship"](around:${around},${lat},${lon});way["amenity"~"cafe|restaurant|bar|pub|school|college|university|place_of_worship"](around:${around},${lat},${lon}););out center ${MAX_BUILDINGS_PER_QUERY};`;
+updateStatus('Запрос OSM...');
+try{const resp=await fetch(OVERPASS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:q});if(!resp.ok)throw new Error(resp.status);const data=await resp.json();return data.elements||[];}catch(e){console.error(e);updateStatus('Ошибка OSM');return[];}
+}
+
+function mapOsmToType(elem){
+const t=elem.tags||{};
+if(t.amenity){if(/cafe|restaurant|bar|pub/i.test(t.amenity))return'cafe';if(/school|college|university/i.test(t.amenity))return'school';if(/place_of_worship/i.test(t.amenity))return'church';}
+if(t.building){if(/church|chapel|religious/i.test(t.building)||/place_of_worship/i.test(t['building:use']))return'church';if(/residential|house/i.test(t.building))return'house';if(/office/i.test(t.building))return'office';}
+if(t.leisure&&/park/i.test(t.leisure))return'street';
+return'street';
+}
+
+function addOsdWindowsFromElements(elements){
+elements.forEach(el=>{let lat,lng;if(el.type==='node'){lat=el.lat;lng=el.lon;}else if(el.type==='way'&&el.center){lat=el.center.lat;lng=el.center.lon;}else return;if(osmWindows.some(w=>distanceMeters(w.lat,w.lng,lat,lng)<8))return;const type=mapOsmToType(el);const color=type==='house'?'blue':type==='cafe'?'green':type==='office'?'purple':type==='school'?'orange':'gold';const marker=L.marker([lat,lng],{icon:createPulsingIcon(color)}).addTo(map).bindPopup(type);osmWindows.push({lat,lng,type,marker,_connected:false});});
+}
+
+// --- WebAudio ---
+function makeImpulseReverb(decaySeconds=1.0){const rate=audioCtx.sampleRate;const length=Math.floor(rate*decaySeconds);const buf=audioCtx.createBuffer(2,length,rate);for(let ch=0;ch<2;ch++){const data=buf.getChannelData(ch);for(let i=0;i<length;i++){data[i]=(Math.random()*2-1)*Math.pow(1-i/length,2);}}const conv=audioCtx.createConvolver();conv.buffer=buf;return conv;}
+function createEffectChainForType(type){const input=audioCtx.createGain();let nodeChain=input;if(type==='house'){const f=audioCtx.createBiquadFilter();f.type='lowpass';f.frequency.value=2500;nodeChain.connect(f);nodeChain=f;}else if(type==='cafe'){const d=audioCtx.createDelay();d.delayTime.value=0.18;const fb=audioCtx.createGain();fb.gain.value=0.28;d.connect(fb);fb.connect(d);nodeChain.connect(d);nodeChain=d;const re=makeImpulseReverb(0.4);nodeChain.connect(re);nodeChain=re;}else if(type==='office'){}return {input:nodeChain,gain:input,panner:null};}
+function connectSourceToWindows(){if(!source)return;osmWindows.forEach(w=>{if(w._connected)return;const chain=createEffectChainForType(w.type);source.connect(chain.input);w._panner=chain.panner;w._gain=chain.gain;w._connected=true;});}
+function updateActiveWindowsByUser(userPos){if(!audioCtx)return;osmWindows.forEach(w=>{w._dist=distanceMeters(userPos.lat,userPos.lng,w.lat,w.lng);});const sorted=osmWindows.slice().sort((a,b)=>a._dist-b._dist);const active=sorted.slice(0,ACTIVE_COUNT);const now=audioCtx.currentTime;osmWindows.forEach(w=>{if(!w._gain)return;const target=active.includes(w)?Math.max(0,Math.pow(Math.max(0,1-w._dist/250),1.2)):0;w._gain.gain.cancelScheduledValues(now);w._gain.gain.setTargetAtTime(target,now,FADE_TIME);});}
+
+// --- UI ---
+document.getElementById('chooseBtn').onclick=()=>document.getElementById('fileInput').click();
+document.getElementById('fileInput').addEventListener('change',e=>{const f=e.target.files&&e.target.files[0];if(f){selectedFile=f;updateStatus('Выбран: '+f.name);}});
+document.getElementById('playBtn').onclick=async()=>{
+if(!selectedFile)return alert('Выберите файл');
+if(!audioCtx)audioCtx=new(AudioContext||webkitAudioContext)();
+await audioCtx.resume();
+if(!source){const buf=await selectedFile.arrayBuffer();const audioBuffer=await audioCtx.decodeAudioData(buf);source=audioCtx.createBufferSource();source.buffer=audioBuffer;source.loop=true;connectSourceToWindows();source.start();isPlaying=true;paused=false;updateStatus('Проигрывание: включено');}else if(paused){audioCtx.resume();paused=false;updateStatus('Проигрывание: продолжено');}else{audioCtx.suspend();paused=true;updateStatus('Пауза');}}
+
+document.getElementById('activeCountSlider').addEventListener('input',e=>{ACTIVE_COUNT=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=ACTIVE_COUNT;if(audioCtx&&isPlaying)updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
+document.getElementById('fadeTimeSlider').addEventListener('input',e=>{FADE_TIME=parseFloat(e.target.value);document.getElementById('fadeTimeVal').textContent=FADE_TIME.toFixed(1);});
+
+function metersBetween(a,b){return distanceMeters(a.lat,a.lng,b.lat,b.lng);}
+async function handlePositionUpdate(posObj){const lat=posObj.coords.latitude,lng=posObj.coords.longitude;const userPos={lat,lng};userMarker.setLatLng(userPos);map.setView(userPos,16);if(!lastQuery
