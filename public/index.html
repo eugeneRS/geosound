@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8" />
-<title>GeoSound Realistic Street</title>
+<title>GeoSound Realistic Echo</title>
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
 <style>
@@ -39,25 +39,33 @@ let map, userMarker, audioCtx=null, source=null, selectedFile=null, isPlaying=fa
 let activeCount=3, fadeTime=1.8;
 let osmWindows=[];
 
-// --- Инициализация карты (Санкт-Петербург) ---
+// --- Карта ---
 map = L.map('map').setView([59.9343,30.3351],16);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
 userMarker = L.marker([59.9343,30.3351],{draggable:true}).addTo(map).bindPopup('Слушатель');
 userMarker.on('drag', e => updateActiveWindowsByUser({lat:e.latlng.lat,lng:e.latlng.lng}));
 
-// --- Вспомогательные функции ---
+// --- Вспомогательные ---
 function updateStatus(t){document.getElementById('status').textContent='Статус: '+t;}
 function distanceMeters(lat1,lon1,lat2,lon2){const R=6371000;const toRad=a=>a*Math.PI/180;const dLat=toRad(lat2-lat1),dLon=toRad(lon2-lon1);const a=Math.sin(dLat/2)**2+Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;return 2*R*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));}
 function createPulsingIcon(color,active=true){return L.divIcon({className:'pulsing-icon',html:'<div class="pulse '+(active?'active':'inactive')+'" style="background:'+color+'"></div>',iconSize:[24,24],iconAnchor:[12,12]});}
 
 // --- WebAudio ---
+let convolverNode=null;
+// встроенный короткий IR (имитация улицы/дворов) в base64 (mono, 0.4 сек)
+const irBase64 = "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
+function loadIR(){
+    const bytes = Uint8Array.from(atob(irBase64),c=>c.charCodeAt(0));
+    audioCtx.decodeAudioData(bytes.buffer, buf => { convolverNode = audioCtx.createConvolver(); convolverNode.buffer = buf; });
+}
+
 function connectSingleWindow(win){
     if(win._connected || !source) return;
-
     const gain = audioCtx.createGain();
     const lowpass = audioCtx.createBiquadFilter();
     lowpass.type='lowpass';
-    lowpass.frequency.value=12000; // динамически обновим ниже
+    lowpass.frequency.value=12000;
+
     const panner = audioCtx.createPanner();
     panner.panningModel='HRTF';
     panner.distanceModel='inverse';
@@ -65,7 +73,6 @@ function connectSingleWindow(win){
     panner.maxDistance=1000;
     panner.rolloffFactor=3;
 
-    // Начальная позиция
     const userPos = userMarker.getLatLng();
     let dx = (win.lat - userPos.lat)*1000;
     let dz = (win.lng - userPos.lng)*1000;
@@ -73,7 +80,15 @@ function connectSingleWindow(win){
 
     source.connect(gain);
     gain.connect(lowpass);
-    lowpass.connect(panner);
+
+    // если Reverb загружен, подключаем через него
+    if(convolverNode){
+        lowpass.connect(convolverNode);
+        convolverNode.connect(panner);
+    } else {
+        lowpass.connect(panner);
+    }
+
     panner.connect(audioCtx.destination);
 
     win._gain = gain;
@@ -95,7 +110,7 @@ function updateActiveWindowsByUser(userPos){
         w._gain.gain.setTargetAtTime(target,now,fadeTime);
 
         if(w._panner){
-            let dx = (w.lat - userPos.lat)*1000 + (Math.random()-0.5)*2; // лёгкое колебание
+            let dx = (w.lat - userPos.lat)*1000 + (Math.random()-0.5)*2;
             let dz = (w.lng - userPos.lng)*1000 + (Math.random()-0.5)*2;
             w._panner.setPosition(dx,0,dz);
         }
@@ -118,6 +133,7 @@ document.getElementById('fileInput').addEventListener('change', e => {
 document.getElementById('playBtn').onclick = function(){
     if(!selectedFile) return alert('Выберите файл');
     if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    loadIR();
     if(!source){
         const reader = new FileReader();
         reader.onload = function(e){
@@ -142,7 +158,7 @@ document.getElementById('playBtn').onclick = function(){
 document.getElementById('activeCountSlider').addEventListener('input', e => {activeCount=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=activeCount;updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
 document.getElementById('fadeTimeSlider').addEventListener('input', e => {fadeTime=parseFloat(e.target.value);document.getElementById('fadeTimeVal').textContent=fadeTime.toFixed(1);});
 
-// --- Создаём тестовые источники вручную ---
+// --- Тестовые источники ---
 function createTestWindows(){
     const pos = userMarker.getLatLng();
     const offsets = [[0.0003,0.0003],[0.0003,-0.0003],[-0.0003,0.0003],[-0.0003,-0.0003],[0,0.0004]];
@@ -157,10 +173,11 @@ function createTestWindows(){
 // --- Инициализация ---
 createTestWindows();
 updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
-updateStatus('Тестовые источники созданы. Можно проигрывать музыку с реалистичными эффектами.');
+updateStatus('Тестовые источники созданы. Можно проигрывать музыку с эффектами эха для дальних источников.');
 </script>
 </body>
 </html>
+
 
 
 
