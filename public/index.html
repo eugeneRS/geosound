@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8" />
-<title>GeoSound Realistic Echo</title>
+<title>GeoSound Street Reflections</title>
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
 <style>
@@ -52,7 +52,7 @@ function createPulsingIcon(color,active=true){return L.divIcon({className:'pulsi
 
 // --- WebAudio ---
 let convolverNode=null;
-// встроенный короткий IR (имитация улицы/дворов) в base64 (mono, 0.4 сек)
+// короткий IR встроен в base64 (mono, 0.4 сек) имитация улицы/отражений
 const irBase64 = "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
 function loadIR(){
     const bytes = Uint8Array.from(atob(irBase64),c=>c.charCodeAt(0));
@@ -69,24 +69,34 @@ function connectSingleWindow(win){
     const panner = audioCtx.createPanner();
     panner.panningModel='HRTF';
     panner.distanceModel='inverse';
-    panner.refDistance=2;
-    panner.maxDistance=1000;
-    panner.rolloffFactor=3;
+    panner.refDistance=1;
+    panner.maxDistance=200;
+    panner.rolloffFactor=4;
 
     const userPos = userMarker.getLatLng();
     let dx = (win.lat - userPos.lat)*1000;
     let dz = (win.lng - userPos.lng)*1000;
     panner.setPosition(dx,0,dz);
 
+    // отражения
+    const reflectionGain = audioCtx.createGain();
+    reflectionGain.gain.value = 0.3;
+    const reflectionPanner = audioCtx.createPanner();
+    reflectionPanner.panningModel='HRTF';
+    reflectionPanner.distanceModel='inverse';
+    reflectionPanner.refDistance=1;
+    reflectionPanner.maxDistance=200;
+    reflectionPanner.rolloffFactor=4;
+    reflectionPanner.setPosition(dx + Math.random()*5-2.5, 0, dz + Math.random()*5-2.5);
+
     source.connect(gain);
     gain.connect(lowpass);
 
-    // если Reverb загружен, подключаем через него
     if(convolverNode){
         lowpass.connect(convolverNode);
-        convolverNode.connect(panner);
-    } else {
-        lowpass.connect(panner);
+        convolverNode.connect(reflectionGain);
+        reflectionGain.connect(reflectionPanner);
+        reflectionPanner.connect(audioCtx.destination);
     }
 
     panner.connect(audioCtx.destination);
@@ -94,6 +104,8 @@ function connectSingleWindow(win){
     win._gain = gain;
     win._panner = panner;
     win._lowpass = lowpass;
+    win._reflectionPanner = reflectionPanner;
+    win._reflectionGain = reflectionGain;
     win._connected = true;
 }
 
@@ -105,16 +117,22 @@ function updateActiveWindowsByUser(userPos){
     const now=audioCtx.currentTime;
     osmWindows.forEach(w=>{
         if(!w._gain) return;
-        const target=active.includes(w)?Math.max(0,Math.pow(Math.max(0,1-w._dist/250),1.2)):0;
+        const target=active.includes(w)?Math.max(0,Math.pow(Math.max(0,1-w._dist/200),1.5)):0;
         w._gain.gain.cancelScheduledValues(now);
         w._gain.gain.setTargetAtTime(target,now,fadeTime);
+        if(w._reflectionGain) w._reflectionGain.gain.setTargetAtTime(target*0.3, now, fadeTime);
 
         if(w._panner){
             let dx = (w.lat - userPos.lat)*1000 + (Math.random()-0.5)*2;
             let dz = (w.lng - userPos.lng)*1000 + (Math.random()-0.5)*2;
             w._panner.setPosition(dx,0,dz);
         }
-        if(w._lowpass) w._lowpass.frequency.value = 5000 + (w._dist<100?7000:0);
+        if(w._reflectionPanner){
+            let dx = (w.lat - userPos.lat)*1000 + (Math.random()-0.5)*5;
+            let dz = (w.lng - userPos.lng)*1000 + (Math.random()-0.5)*5;
+            w._reflectionPanner.setPosition(dx,0,dz);
+        }
+        if(w._lowpass) w._lowpass.frequency.value = Math.max(2000, 12000 - w._dist*30);
 
         if(w.marker && w.marker._icon){
             const div=w.marker._icon.querySelector('.pulse');
@@ -173,10 +191,12 @@ function createTestWindows(){
 // --- Инициализация ---
 createTestWindows();
 updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
-updateStatus('Тестовые источники созданы. Можно проигрывать музыку с эффектами эха для дальних источников.');
+updateStatus('Тестовые источники созданы. Можно проигрывать музыку с реалистичным эффектом улицы и отражений.');
 </script>
 </body>
 </html>
+
+
 
 
 
