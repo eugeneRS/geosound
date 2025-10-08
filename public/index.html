@@ -35,10 +35,11 @@ input[type=range] { width:120px; vertical-align:middle; }
 <div id="map"></div>
 <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
 <script>
-let map, userMarker, audioCtx=null, selectedFile=null, isPlaying=false, paused=false;
+let map, userMarker;
+let audioCtx=null, buffer=null, source=null, gainNode=null, convolverNode=null;
+let selectedFile=null, isPlaying=false, paused=false;
 let activeCount=3, fadeTime=1.8;
 let osmWindows=[];
-let buffer=null, source=null, gainNode=null, convolverNode=null;
 
 // --- Карта ---
 map = L.map('map').setView([59.9343,30.3351],16);
@@ -53,121 +54,26 @@ function createPulsingIcon(color,active=true){return L.divIcon({className:'pulsi
 
 // --- WebAudio ---
 const irBase64 = "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
-function loadIR(callback){
-    const bytes = Uint8Array.from(atob(irBase64),c=>c.charCodeAt(0));
-    audioCtx.decodeAudioData(bytes.buffer, buf => {
-        convolverNode = audioCtx.createConvolver();
-        convolverNode.buffer = buf;
-        if(callback) callback();
+
+// --- Источники и обработка ---
+function updateActiveWindowsByUser(userPos){
+    if(!audioCtx) return;
+    osmWindows.forEach(w=>{w._dist=distanceMeters(userPos.lat,userPos.lng,w.lat,w.lng);});
+    const sorted=osmWindows.slice().sort((a,b)=>a._dist-b._dist);
+    const active=sorted.slice(0,activeCount);
+    const now=audioCtx.currentTime;
+    osmWindows.forEach(w=>{
+        if(!w._gain) return;
+        const target=active.includes(w)?Math.max(0,Math.pow(Math.max(0,1-w._dist/200),1.5)):0;
+        w._gain.gain.cancelScheduledValues(now);
+        w._gain.gain.setTargetAtTime(target,now,fadeTime);
+        if(w._reflectionGain) w._reflectionGain.gain.setTargetAtTime(target*0.3,now,fadeTime);
+        if(w.marker && w.marker._icon){
+            const div=w.marker._icon.querySelector('.pulse');
+            if(div) div.className='pulse '+(target>0?'active':'inactive');
+        }
     });
 }
-
-function createSourceAndConnect(){
-    if(!buffer) return;
-    if(source) source.stop();
-    source = audioCtx.createBufferSource();
-    source.buffer = buffer;
-    source.loop = true;
-
-    gainNode = audioCtx.createGain();
-    gainNode.gain.value = 1;
-
-    // Подключаем к каждому источнику
-    osmWindows.forEach(win=>{
-        if(win._connected) return;
-        const lowpass = audioCtx.createBiquadFilter();
-        lowpass.type='lowpass';
-        lowpass.frequency.value=12000;
-
-        const panner = audioCtx.createPanner();
-        panner.panningModel='HRTF';
-        panner.distanceModel='inverse';
-        panner.refDistance=1;
-        panner.maxDistance=200;
-        panner.rolloffFactor=4;
-
-        const userPos = userMarker.getLatLng();
-        let dx = (win.lat - userPos.lat)*1000;
-        let dz = (win.lng - userPos.lng)*1000;
-        panner.setPosition(dx,0,dz);
-
-        // отражения
-        const reflectionGain = audioCtx.createGain();
-        reflectionGain.gain.value = 0.3;
-        const reflectionPanner = audioCtx.createPanner();
-        reflectionPanner.panningModel='HRTF';
-        reflectionPanner.distanceModel='inverse';
-        reflectionPanner.refDistance=1;
-        reflectionPanner.maxDistance=200;
-        reflectionPanner.rolloffFactor=4;
-        reflectionPanner.setPosition(dx + Math.random()*5-2.5,0,dz + Math.random()*5-2.5);
-
-        source.connect(gainNode);
-        gainNode.connect(lowpass);
-
-        if(convolverNode){
-            lowpass.connect(convolverNode);
-            convolverNode.connect(reflectionGain);
-            reflectionGain.connect(reflectionPanner);
-            reflectionPanner.connect(audioCtx.destination);
-        } else {
-            lowpass.connect(reflectionPanner);
-            reflectionPanner.connect(audioCtx.destination);
-        }
-
-        panner.connect(audioCtx.destination);
-
-        win._gain = gainNode;
-        win._panner = panner;
-        win._lowpass = lowpass;
-        win._reflectionPanner = reflectionPanner;
-        win._reflectionGain = reflectionGain;
-        win._connected = true;
-    });
-
-    source.start();
-}
-
-// --- UI ---
-document.getElementById('chooseBtn').onclick=()=>document.getElementById('fileInput').click();
-document.getElementById('fileInput').addEventListener('change', e=>{
-    const f = e.target.files && e.target.files[0];
-    if(!f) return;
-    selectedFile=f;
-    const reader=new FileReader();
-    reader.onload=function(ev){
-        if(!audioCtx) audioCtx=new (window.AudioContext||window.webkitAudioContext)();
-        audioCtx.decodeAudioData(ev.target.result,buf=>{
-            buffer=buf;
-            updateStatus('Файл загружен: '+f.name);
-        });
-    };
-    reader.readAsArrayBuffer(f);
-});
-
-document.getElementById('playBtn').onclick=function(){
-    if(!buffer) return alert('Выберите файл');
-    if(!audioCtx) audioCtx=new (window.AudioContext||window.webkitAudioContext)();
-    loadIR(()=>{ // ждём загрузки IR
-        if(!isPlaying){
-            createSourceAndConnect();
-            isPlaying=true; paused=false;
-            updateStatus('Проигрывание включено');
-        } else if(!paused){
-            gainNode.gain.value=0;
-            paused=true;
-            updateStatus('Пауза');
-        } else {
-            gainNode.gain.value=1;
-            paused=false;
-            updateStatus('Продолжено');
-        }
-        updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
-    });
-};
-
-document.getElementById('activeCountSlider').addEventListener('input',e=>{activeCount=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=activeCount;updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
-document.getElementById('fadeTimeSlider').addEventListener('input',e=>{fadeTime=parseFloat(e.target.value);document.getElementById('fadeTimeVal').textContent=fadeTime.toFixed(1);});
 
 // --- Тестовые источники ---
 function createTestWindows(){
@@ -177,17 +83,77 @@ function createTestWindows(){
         const lat=pos.lat+off[0], lng=pos.lng+off[1];
         const color=['blue','green','purple','orange','gold'][i%5];
         const marker=L.marker([lat,lng],{icon:createPulsingIcon(color,false)}).addTo(map).bindPopup('Источник '+(i+1));
-        osmWindows.push({lat,lng,type:'test',marker,_connected:false,_gain:null,_panner:null,_lowpass:null});
+        osmWindows.push({lat,lng,type:'test',marker,_connected:false,_gain:null,_panner:null,_lowpass:null,_reflectionPanner:null,_reflectionGain:null});
     });
 }
 
-// --- Инициализация ---
+// --- UI ---
+document.getElementById('chooseBtn').onclick=()=>document.getElementById('fileInput').click();
+document.getElementById('fileInput').addEventListener('change', e=>{
+    const f = e.target.files && e.target.files[0];
+    if(!f) return;
+    selectedFile=f;
+    updateStatus('Файл выбран: '+f.name);
+});
+
+document.getElementById('playBtn').onclick = async function(){
+    if(!selectedFile) return alert('Выберите файл');
+
+    // Создаём AudioContext только на клик
+    if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+
+    // Загружаем IR
+    await new Promise(resolve=>{
+        const bytes = Uint8Array.from(atob(irBase64),c=>c.charCodeAt(0));
+        audioCtx.decodeAudioData(bytes.buffer, buf=>{
+            convolverNode = audioCtx.createConvolver();
+            convolverNode.buffer = buf;
+            resolve();
+        });
+    });
+
+    // Загружаем трек
+    const arrayBuffer = await selectedFile.arrayBuffer();
+    buffer = await audioCtx.decodeAudioData(arrayBuffer);
+
+    // Создаём источник
+    if(source) source.stop();
+    source = audioCtx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
+
+    gainNode = audioCtx.createGain();
+    gainNode.gain.value = 1;
+
+    // Подключение
+    if(convolverNode){
+        source.connect(gainNode);
+        gainNode.connect(convolverNode);
+        convolverNode.connect(audioCtx.destination);
+    } else {
+        source.connect(gainNode);
+        gainNode.connect(audioCtx.destination);
+    }
+
+    source.start();
+    isPlaying=true; paused=false;
+    updateStatus('Проигрывание включено');
+
+    // Обновляем активные источники
+    updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
+};
+
+document.getElementById('activeCountSlider').addEventListener('input',e=>{activeCount=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=activeCount;updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
+document.getElementById('fadeTimeSlider').addEventListener('input',e=>{fadeTime=parseFloat(e.target.value);document.getElementById('fadeTimeVal').textContent=fadeTime.toFixed(1);});
+
 createTestWindows();
 updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
 updateStatus('Тестовые источники созданы. Готово к воспроизведению.');
 </script>
 </body>
 </html>
+
+
 
 
 
