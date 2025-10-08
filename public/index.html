@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8" />
-<title>GeoSound v8</title>
+<title>GeoSound Test</title>
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
 <style>
@@ -25,100 +25,44 @@ input[type=range] { width:120px; vertical-align:middle; }
 <input id="fileInput" type="file" accept="audio/*,video/*,*/*">
 <button id="playBtn">▶️ Играть / ⏸ Пауза</button>
 <label>Активные источники: <span id="activeCountVal">1</span></label>
-<input type="range" id="activeCountSlider" min="1" max="15" value="1">
+<input type="range" id="activeCountSlider" min="1" max="5" value="1">
 <label>Fade время (сек): <span id="fadeTimeVal">1.8</span></label>
 <input type="range" id="fadeTimeSlider" min="0.5" max="5" step="0.1" value="1.8">
-<label>Режим: </label>
-<select id="modeSelect">
-<option value="geo">Геолокация</option>
-<option value="manual">Ручное управление</option>
-</select>
 <div id="status">Статус: готов</div>
 </div>
 <div id="map"></div>
 <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
 <script>
-const OVERPASS_URL = 'https://overpass-api.de/api/interpreter';
-const SEARCH_RADIUS_METERS = 200;
-const QUERY_MOVE_THRESHOLD = 100;
-const MAX_BUILDINGS_PER_QUERY = 80;
-
-let ACTIVE_COUNT = 1;
-let FADE_TIME = 1.8;
-
 let map, userMarker, audioCtx=null, source=null, selectedFile=null, isPlaying=false, paused=false;
-let osmWindows=[], lastQueryCenter=null;
-let watchID = null;
-let manualMode = false;
+let activeCount=1, fadeTime=1.8;
+let osmWindows=[];
 
 // --- Инициализация карты ---
 map = L.map('map').setView([55.751244,37.618423],16);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{attribution:'© OpenStreetMap'}).addTo(map);
 userMarker = L.marker([55.751244,37.618423],{draggable:true}).addTo(map).bindPopup('Слушатель');
 
-userMarker.on('drag',e=>{
-    if(manualMode){
-        updateActiveWindowsByUser({lat:e.latlng.lat, lng:e.latlng.lng});
-        maybeFetchBuildings({lat:e.latlng.lat, lng:e.latlng.lng});
-    }
-});
+userMarker.on('drag',e=>{updateActiveWindowsByUser({lat:e.latlng.lat,lng:e.latlng.lng});});
 
 // --- Вспомогательные функции ---
 function updateStatus(t){document.getElementById('status').textContent='Статус: '+t;}
 function distanceMeters(lat1,lon1,lat2,lon2){const R=6371000;const toRad=a=>a*Math.PI/180;const dLat=toRad(lat2-lat1),dLon=toRad(lon2-lon1);const a=Math.sin(dLat/2)**2+Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;return 2*R*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));}
 function createPulsingIcon(color,active=true){return L.divIcon({className:'pulsing-icon '+(active?'':'inactive'),html:'<div class="pulse" style="background:'+color+'"></div>',iconSize:[20,20],iconAnchor:[10,10]});}
 
-// --- OSM ---
-async function fetchBuildingsAround(pos){
-    const lat=pos.lat,lon=pos.lng,around=SEARCH_RADIUS_METERS;
-    const q=`[out:json][timeout:25];(way["building"](around:${around},${lat},${lon});node["amenity"~"cafe|restaurant|bar|pub|school|college|university|place_of_worship"](around:${around},${lat},${lon});way["amenity"~"cafe|restaurant|bar|pub|school|college|university|place_of_worship"](around:${around},${lat},${lon}););out center ${MAX_BUILDINGS_PER_QUERY};`;
-    updateStatus('Запрос OSM...');
-    try{
-        const resp=await fetch(OVERPASS_URL,{method:'POST',headers:{'Content-Type':'text/plain'},body:q});
-        if(!resp.ok)throw new Error(resp.status);
-        const data=await resp.json();
-        return data.elements||[];
-    }catch(e){console.error(e);updateStatus('Ошибка OSM');return[];}
-}
-
-function mapOsmToType(elem){
-    const t=elem.tags||{};
-    if(t.amenity){if(/cafe|restaurant|bar|pub/i.test(t.amenity))return'cafe';if(/school|college|university/i.test(t.amenity))return'school';if(/place_of_worship/i.test(t.amenity))return'church';}
-    if(t.building){if(/church|chapel|religious/i.test(t.building)||/place_of_worship/i.test(t['building:use']))return'church';if(/residential|house/i.test(t.building))return'house';if(/office/i.test(t.building))return'office';}
-    return'street';
-}
-
-function addOsdWindowsFromElements(elements){
-    elements.forEach(el=>{
-        let lat,lng;
-        if(el.type==='node'){lat=el.lat;lng=el.lon;}
-        else if(el.type==='way'&&el.center){lat=el.center.lat;lng=el.center.lon;}
-        else return;
-        if(osmWindows.some(w=>distanceMeters(w.lat,w.lng,lat,lng)<8)) return;
-        const type=mapOsmToType(el);
-        const color=type==='house'?'blue':type==='cafe'?'green':type==='office'?'purple':type==='school'?'orange':'gold';
-        const marker=L.marker([lat,lng],{icon:createPulsingIcon(color,false)}).addTo(map).bindPopup(type);
-        const win = {lat,lng,type,marker,_connected:false,_gain:null,_panner:null};
-        osmWindows.push(win);
-        if(source && isPlaying) connectSingleWindow(win);
-    });
-}
-
 // --- WebAudio ---
-function makeImpulseReverb(decaySeconds=1.0){const rate=audioCtx.sampleRate;const length=Math.floor(rate*decaySeconds);const buf=audioCtx.createBuffer(2,length,rate);for(let ch=0;ch<2;ch++){const data=buf.getChannelData(ch);for(let i=0;i<length;i++){data[i]=(Math.random()*2-1)*Math.pow(1-i/length,2);}}const conv=audioCtx.createConvolver();conv.buffer=buf;return conv;}
-function createEffectChainForType(type){const input=audioCtx.createGain();let nodeChain=input;if(type==='house'){const f=audioCtx.createBiquadFilter();f.type='lowpass';f.frequency.value=2500;nodeChain.connect(f);nodeChain=f;}else if(type==='cafe'){const d=audioCtx.createDelay();d.delayTime.value=0.18;const fb=audioCtx.createGain();fb.gain.value=0.28;d.connect(fb);fb.connect(d);nodeChain.connect(d);nodeChain=d;const re=makeImpulseReverb(0.4);nodeChain.connect(re);nodeChain=re;}else if(type==='office'){}return {input:nodeChain,gain:input,panner:null};}
-function connectSingleWindow(win){if(win._connected || !source) return; const chain=createEffectChainForType(win.type); source.connect(chain.input); win._gain=chain.gain; win._connected=true;}
+function createEffectChain(){const input=audioCtx.createGain();return {input, gain:input};}
+function connectSingleWindow(win){if(win._connected || !source) return; const chain=createEffectChain(); source.connect(chain.input); win._gain=chain.gain; win._connected=true;}
 function updateActiveWindowsByUser(userPos){
     if(!audioCtx) return;
     osmWindows.forEach(w=>{w._dist=distanceMeters(userPos.lat,userPos.lng,w.lat,w.lng);});
     const sorted=osmWindows.slice().sort((a,b)=>a._dist-b._dist);
-    const active=sorted.slice(0,ACTIVE_COUNT);
+    const active=sorted.slice(0,activeCount);
     const now=audioCtx.currentTime;
     osmWindows.forEach(w=>{
         if(!w._gain) return;
         const target=active.includes(w)?Math.max(0,Math.pow(Math.max(0,1-w._dist/250),1.2)):0;
         w._gain.gain.cancelScheduledValues(now);
-        w._gain.gain.setTargetAtTime(target,now,FADE_TIME);
+        w._gain.gain.setTargetAtTime(target,now,fadeTime);
         if(w.marker && w.marker._icon){const div=w.marker._icon.querySelector('.pulse');if(div){div.className='pulse'+(target>0?'':' inactive');}}
     });
 }
@@ -148,39 +92,27 @@ document.getElementById('playBtn').onclick=async()=>{
     else{audioCtx.suspend(); paused=true; updateStatus('Пауза');}
 }
 
-document.getElementById('activeCountSlider').addEventListener('input',e=>{ACTIVE_COUNT=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=ACTIVE_COUNT;updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
-document.getElementById('fadeTimeSlider').addEventListener('input',e=>{FADE_TIME=parseFloat(e.target.value);document.getElementById('fadeTimeVal').textContent=FADE_TIME.toFixed(1);});
+document.getElementById('activeCountSlider').addEventListener('input',e=>{activeCount=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=activeCount;updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
+document.getElementById('fadeTimeSlider').addEventListener('input',e=>{fadeTime=parseFloat(e.target.value);document.getElementById('fadeTimeVal').textContent=fadeTime.toFixed(1);});
 
-// --- Режим ---
-document.getElementById('modeSelect').addEventListener('change',e=>{
-    manualMode = e.target.value === 'manual';
-    if(manualMode && watchID){navigator.geolocation.clearWatch(watchID); watchID=null; updateStatus('Ручное управление'); maybeFetchBuildings({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});}
-    else if(!manualMode && !watchID){watchID = navigator.geolocation.watchPosition(handlePositionUpdate,err=>{console.error(err);updateStatus('Ошибка GPS');},{enableHighAccuracy:true,maximumAge:2000,timeout:10000});updateStatus('Геолокация');}
-});
-
-// --- Геолокация ---
-async function handlePositionUpdate(posObj){
-    const lat=posObj.coords.latitude,lng=posObj.coords.longitude;
-    const userPos={lat,lng};
-    userMarker.setLatLng(userPos);
-    map.setView(userPos,16);
-    maybeFetchBuildings(userPos);
-    if(isPlaying) updateActiveWindowsByUser(userPos);
-}
-
-// --- Проверка, нужно ли новый fetch ---
-async function maybeFetchBuildings(userPos){
-    if(!lastQueryCenter || distanceMeters(lastQueryCenter.lat,lastQueryCenter.lng,userPos.lat,userPos.lng) > QUERY_MOVE_THRESHOLD){
-        lastQueryCenter=userPos;
-        const els=await fetchBuildingsAround(userPos);
-        if(els.length>0) addOsdWindowsFromElements(els);
-        updateActiveWindowsByUser(userPos);
-    }
+// --- Создаём тестовые источники вручную ---
+function createTestWindows(){
+    const pos=userMarker.getLatLng();
+    const offsets=[[0.0003,0.0003],[0.0003,-0.0003],[-0.0003,0.0003],[-0.0003,-0.0003],[0,0.0004]];
+    offsets.forEach((off,i)=>{
+        const lat=pos.lat+off[0], lng=pos.lng+off[1];
+        const color=['blue','green','purple','orange','gold'][i%5];
+        const marker=L.marker([lat,lng],{icon:createPulsingIcon(color,false)}).addTo(map).bindPopup('Источник '+(i+1));
+        osmWindows.push({lat,lng,type:'test',marker,_connected:false,_gain:null});
+    });
 }
 
 // --- Инициализация ---
-maybeFetchBuildings({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
+createTestWindows();
+updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
+updateStatus('Тестовые источники созданы, можно проигрывать музыку');
 </script>
 </body>
 </html>
+
 
