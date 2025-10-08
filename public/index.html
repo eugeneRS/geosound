@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8" />
-<title>GeoSound Street Reflections Fixed</title>
+<title>GeoSound Street Realistic</title>
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
 <style>
@@ -35,9 +35,10 @@ input[type=range] { width:120px; vertical-align:middle; }
 <div id="map"></div>
 <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
 <script>
-let map, userMarker, audioCtx=null, source=null, selectedFile=null, isPlaying=false, paused=false;
+let map, userMarker, audioCtx=null, selectedFile=null, isPlaying=false, paused=false;
 let activeCount=3, fadeTime=1.8;
 let osmWindows=[];
+let buffer=null, source=null, gainNode=null, convolverNode=null;
 
 // --- Карта ---
 map = L.map('map').setView([59.9343,30.3351],16);
@@ -51,7 +52,6 @@ function distanceMeters(lat1,lon1,lat2,lon2){const R=6371000;const toRad=a=>a*Ma
 function createPulsingIcon(color,active=true){return L.divIcon({className:'pulsing-icon',html:'<div class="pulse '+(active?'active':'inactive')+'" style="background:'+color+'"></div>',iconSize:[24,24],iconAnchor:[12,12]});}
 
 // --- WebAudio ---
-let convolverNode=null;
 const irBase64 = "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
 function loadIR(callback){
     const bytes = Uint8Array.from(atob(irBase64),c=>c.charCodeAt(0));
@@ -62,135 +62,119 @@ function loadIR(callback){
     });
 }
 
-function connectSingleWindow(win){
-    if(win._connected || !source) return;
-    const gain = audioCtx.createGain();
-    const lowpass = audioCtx.createBiquadFilter();
-    lowpass.type='lowpass';
-    lowpass.frequency.value=12000;
+function createSourceAndConnect(){
+    if(!buffer) return;
+    if(source) source.stop();
+    source = audioCtx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = true;
 
-    const panner = audioCtx.createPanner();
-    panner.panningModel='HRTF';
-    panner.distanceModel='inverse';
-    panner.refDistance=1;
-    panner.maxDistance=200;
-    panner.rolloffFactor=4;
+    gainNode = audioCtx.createGain();
+    gainNode.gain.value = 1;
 
-    const userPos = userMarker.getLatLng();
-    let dx = (win.lat - userPos.lat)*1000;
-    let dz = (win.lng - userPos.lng)*1000;
-    panner.setPosition(dx,0,dz);
+    // Подключаем к каждому источнику
+    osmWindows.forEach(win=>{
+        if(win._connected) return;
+        const lowpass = audioCtx.createBiquadFilter();
+        lowpass.type='lowpass';
+        lowpass.frequency.value=12000;
 
-    // отражения
-    const reflectionGain = audioCtx.createGain();
-    reflectionGain.gain.value = 0.3;
-    const reflectionPanner = audioCtx.createPanner();
-    reflectionPanner.panningModel='HRTF';
-    reflectionPanner.distanceModel='inverse';
-    reflectionPanner.refDistance=1;
-    reflectionPanner.maxDistance=200;
-    reflectionPanner.rolloffFactor=4;
-    reflectionPanner.setPosition(dx + Math.random()*5-2.5, 0, dz + Math.random()*5-2.5);
+        const panner = audioCtx.createPanner();
+        panner.panningModel='HRTF';
+        panner.distanceModel='inverse';
+        panner.refDistance=1;
+        panner.maxDistance=200;
+        panner.rolloffFactor=4;
 
-    source.connect(gain);
-    gain.connect(lowpass);
+        const userPos = userMarker.getLatLng();
+        let dx = (win.lat - userPos.lat)*1000;
+        let dz = (win.lng - userPos.lng)*1000;
+        panner.setPosition(dx,0,dz);
 
-    // Подключение ConvolverNode только после загрузки IR
-    if(convolverNode){
-        lowpass.connect(convolverNode);
-        convolverNode.connect(reflectionGain);
-        reflectionGain.connect(reflectionPanner);
-        reflectionPanner.connect(audioCtx.destination);
-    } else {
-        lowpass.connect(reflectionPanner);
-        reflectionPanner.connect(audioCtx.destination);
-    }
+        // отражения
+        const reflectionGain = audioCtx.createGain();
+        reflectionGain.gain.value = 0.3;
+        const reflectionPanner = audioCtx.createPanner();
+        reflectionPanner.panningModel='HRTF';
+        reflectionPanner.distanceModel='inverse';
+        reflectionPanner.refDistance=1;
+        reflectionPanner.maxDistance=200;
+        reflectionPanner.rolloffFactor=4;
+        reflectionPanner.setPosition(dx + Math.random()*5-2.5,0,dz + Math.random()*5-2.5);
 
-    panner.connect(audioCtx.destination);
+        source.connect(gainNode);
+        gainNode.connect(lowpass);
 
-    win._gain = gain;
-    win._panner = panner;
-    win._lowpass = lowpass;
-    win._reflectionPanner = reflectionPanner;
-    win._reflectionGain = reflectionGain;
-    win._connected = true;
-}
-
-function updateActiveWindowsByUser(userPos){
-    if(!audioCtx) return;
-    osmWindows.forEach(w=>{w._dist=distanceMeters(userPos.lat,userPos.lng,w.lat,w.lng);});
-    const sorted=osmWindows.slice().sort((a,b)=>a._dist-b._dist);
-    const active=sorted.slice(0,activeCount);
-    const now=audioCtx.currentTime;
-    osmWindows.forEach(w=>{
-        if(!w._gain) return;
-        const target=active.includes(w)?Math.max(0,Math.pow(Math.max(0,1-w._dist/200),1.5)):0;
-        w._gain.gain.cancelScheduledValues(now);
-        w._gain.gain.setTargetAtTime(target,now,fadeTime);
-        if(w._reflectionGain) w._reflectionGain.gain.setTargetAtTime(target*0.3, now, fadeTime);
-
-        if(w._panner){
-            let dx = (w.lat - userPos.lat)*1000 + (Math.random()-0.5)*2;
-            let dz = (w.lng - userPos.lng)*1000 + (Math.random()-0.5)*2;
-            w._panner.setPosition(dx,0,dz);
+        if(convolverNode){
+            lowpass.connect(convolverNode);
+            convolverNode.connect(reflectionGain);
+            reflectionGain.connect(reflectionPanner);
+            reflectionPanner.connect(audioCtx.destination);
+        } else {
+            lowpass.connect(reflectionPanner);
+            reflectionPanner.connect(audioCtx.destination);
         }
-        if(w._reflectionPanner){
-            let dx = (w.lat - userPos.lat)*1000 + (Math.random()-0.5)*5;
-            let dz = (w.lng - userPos.lng)*1000 + (Math.random()-0.5)*5;
-            w._reflectionPanner.setPosition(dx,0,dz);
-        }
-        if(w._lowpass) w._lowpass.frequency.value = Math.max(2000, 12000 - w._dist*30);
 
-        if(w.marker && w.marker._icon){
-            const div=w.marker._icon.querySelector('.pulse');
-            if(div) div.className='pulse '+(target>0?'active':'inactive');
-        }
+        panner.connect(audioCtx.destination);
+
+        win._gain = gainNode;
+        win._panner = panner;
+        win._lowpass = lowpass;
+        win._reflectionPanner = reflectionPanner;
+        win._reflectionGain = reflectionGain;
+        win._connected = true;
     });
+
+    source.start();
 }
 
 // --- UI ---
 document.getElementById('chooseBtn').onclick=()=>document.getElementById('fileInput').click();
-document.getElementById('fileInput').addEventListener('change', e => {
+document.getElementById('fileInput').addEventListener('change', e=>{
     const f = e.target.files && e.target.files[0];
-    if(f){selectedFile = f; updateStatus('Выбран: '+f.name);}
+    if(!f) return;
+    selectedFile=f;
+    const reader=new FileReader();
+    reader.onload=function(ev){
+        if(!audioCtx) audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+        audioCtx.decodeAudioData(ev.target.result,buf=>{
+            buffer=buf;
+            updateStatus('Файл загружен: '+f.name);
+        });
+    };
+    reader.readAsArrayBuffer(f);
 });
 
-document.getElementById('playBtn').onclick = function(){
-    if(!selectedFile) return alert('Выберите файл');
-    if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-
-    loadIR(() => {
-        if(!source){
-            const reader = new FileReader();
-            reader.onload = function(e){
-                audioCtx.decodeAudioData(e.target.result, function(buffer){
-                    source = audioCtx.createBufferSource();
-                    source.buffer = buffer;
-                    source.loop = true;
-
-                    osmWindows.forEach(win=>connectSingleWindow(win));
-
-                    source.start();
-                    isPlaying=true; paused=false;
-                    updateStatus('Проигрывание: включено');
-                    updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
-                });
-            };
-            reader.readAsArrayBuffer(selectedFile);
-        } else if(paused){audioCtx.resume(); paused=false; updateStatus('Проигрывание: продолжено');}
-        else{audioCtx.suspend(); paused=true; updateStatus('Пауза');}
+document.getElementById('playBtn').onclick=function(){
+    if(!buffer) return alert('Выберите файл');
+    if(!audioCtx) audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+    loadIR(()=>{ // ждём загрузки IR
+        if(!isPlaying){
+            createSourceAndConnect();
+            isPlaying=true; paused=false;
+            updateStatus('Проигрывание включено');
+        } else if(!paused){
+            gainNode.gain.value=0;
+            paused=true;
+            updateStatus('Пауза');
+        } else {
+            gainNode.gain.value=1;
+            paused=false;
+            updateStatus('Продолжено');
+        }
+        updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
     });
-}
+};
 
-document.getElementById('activeCountSlider').addEventListener('input', e => {activeCount=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=activeCount;updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
-document.getElementById('fadeTimeSlider').addEventListener('input', e => {fadeTime=parseFloat(e.target.value);document.getElementById('fadeTimeVal').textContent=fadeTime.toFixed(1);});
+document.getElementById('activeCountSlider').addEventListener('input',e=>{activeCount=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=activeCount;updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
+document.getElementById('fadeTimeSlider').addEventListener('input',e=>{fadeTime=parseFloat(e.target.value);document.getElementById('fadeTimeVal').textContent=fadeTime.toFixed(1);});
 
 // --- Тестовые источники ---
 function createTestWindows(){
-    const pos = userMarker.getLatLng();
-    const offsets = [[0.0003,0.0003],[0.0003,-0.0003],[-0.0003,0.0003],[-0.0003,-0.0003],[0,0.0004]];
+    const pos=userMarker.getLatLng();
+    const offsets=[[0.0003,0.0003],[0.0003,-0.0003],[-0.0003,0.0003],[-0.0003,-0.0003],[0,0.0004]];
     offsets.forEach((off,i)=>{
-        const lat = pos.lat+off[0], lng = pos.lng+off[1];
+        const lat=pos.lat+off[0], lng=pos.lng+off[1];
         const color=['blue','green','purple','orange','gold'][i%5];
         const marker=L.marker([lat,lng],{icon:createPulsingIcon(color,false)}).addTo(map).bindPopup('Источник '+(i+1));
         osmWindows.push({lat,lng,type:'test',marker,_connected:false,_gain:null,_panner:null,_lowpass:null});
@@ -200,7 +184,7 @@ function createTestWindows(){
 // --- Инициализация ---
 createTestWindows();
 updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
-updateStatus('Тестовые источники созданы. Можно проигрывать музыку с реалистичным эффектом улицы и отражений.');
+updateStatus('Тестовые источники созданы. Готово к воспроизведению.');
 </script>
 </body>
 </html>
