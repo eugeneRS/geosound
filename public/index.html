@@ -96,51 +96,47 @@ document.getElementById('fileInput').addEventListener('change', e=>{
     updateStatus('Файл выбран: '+f.name);
 });
 
-document.getElementById('playBtn').onclick = async function(){
+document.getElementById('playBtn').onclick = function(){
     if(!selectedFile) return alert('Выберите файл');
 
-    // Создаём AudioContext только на клик
+    // Создаём AudioContext и источник СИНХРОННО
     if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
 
-    // Загружаем IR
-    await new Promise(resolve=>{
-        const bytes = Uint8Array.from(atob(irBase64),c=>c.charCodeAt(0));
-        audioCtx.decodeAudioData(bytes.buffer, buf=>{
-            convolverNode = audioCtx.createConvolver();
-            convolverNode.buffer = buf;
-            resolve();
-        });
-    });
-
-    // Загружаем трек
-    const arrayBuffer = await selectedFile.arrayBuffer();
-    buffer = await audioCtx.decodeAudioData(arrayBuffer);
-
-    // Создаём источник
+    // Создаём источник прямо здесь
     if(source) source.stop();
     source = audioCtx.createBufferSource();
-    source.buffer = buffer;
-    source.loop = true;
-
     gainNode = audioCtx.createGain();
     gainNode.gain.value = 1;
 
-    // Подключение
-    if(convolverNode){
-        source.connect(gainNode);
-        gainNode.connect(convolverNode);
-        convolverNode.connect(audioCtx.destination);
-    } else {
-        source.connect(gainNode);
-        gainNode.connect(audioCtx.destination);
-    }
+    // Загружаем трек синхронно через FileReader, затем decodeAudioData
+    const reader = new FileReader();
+    reader.onload = ev=>{
+        audioCtx.decodeAudioData(ev.target.result, buf=>{
+            buffer=buf;
+            source.buffer = buffer;
+            source.loop = true;
 
-    source.start();
-    isPlaying=true; paused=false;
-    updateStatus('Проигрывание включено');
+            // Сразу подключаем к gain и destination, звук будет слышен
+            source.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+            source.start();
+            isPlaying=true; paused=false;
+            updateStatus('Проигрывание включено');
 
-    // Обновляем активные источники
-    updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
+            // После старта можно подключать IR
+            const bytes = Uint8Array.from(atob(irBase64),c=>c.charCodeAt(0));
+            audioCtx.decodeAudioData(bytes.buffer, buf=>{
+                convolverNode = audioCtx.createConvolver();
+                convolverNode.buffer = buf;
+                gainNode.disconnect();
+                gainNode.connect(convolverNode);
+                convolverNode.connect(audioCtx.destination);
+            });
+
+            updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
+        });
+    };
+    reader.readAsArrayBuffer(selectedFile);
 };
 
 document.getElementById('activeCountSlider').addEventListener('input',e=>{activeCount=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=activeCount;updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
@@ -152,6 +148,8 @@ updateStatus('Тестовые источники созданы. Готово �
 </script>
 </body>
 </html>
+
+
 
 
 
