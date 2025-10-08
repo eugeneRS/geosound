@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8" />
-<title>GeoSound Realistic Test</title>
+<title>GeoSound Realistic Street</title>
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
 <style>
@@ -11,8 +11,9 @@ body { font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neu
 #controls { padding: 12px; background:#fafafa; display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
 button { padding:8px 12px; border-radius:8px; border:none; background:#007aff; color:#fff; font-size:15px; }
 button:active { opacity:.8; }
-.pulse { width:24px; height:24px; border-radius:50%; opacity:.9; animation:pulse 2s infinite; border:2px solid #fff; }
-.inactive { opacity:0.4; animation:none !important; border:1px solid #ccc; }
+.pulse { width:24px; height:24px; border-radius:50%; animation:pulse 2s infinite; border:2px solid #fff; }
+.pulse.active { opacity:0.95; }
+.pulse.inactive { opacity:0.4; animation:none !important; border:1px solid #ccc; }
 label { font-size:13px; }
 input[type=range] { width:120px; vertical-align:middle; }
 #status { font-size:13px; color:#555; margin-left:8px; flex-basis:100%; }
@@ -47,32 +48,37 @@ userMarker.on('drag', e => updateActiveWindowsByUser({lat:e.latlng.lat,lng:e.lat
 // --- Вспомогательные функции ---
 function updateStatus(t){document.getElementById('status').textContent='Статус: '+t;}
 function distanceMeters(lat1,lon1,lat2,lon2){const R=6371000;const toRad=a=>a*Math.PI/180;const dLat=toRad(lat2-lat1),dLon=toRad(lon2-lon1);const a=Math.sin(dLat/2)**2+Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;return 2*R*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));}
-function createPulsingIcon(color,active=true){return L.divIcon({className:'pulsing-icon '+(active?'':'inactive'),html:'<div class="pulse" style="background:'+color+'"></div>',iconSize:[24,24],iconAnchor:[12,12]});}
+function createPulsingIcon(color,active=true){return L.divIcon({className:'pulsing-icon',html:'<div class="pulse '+(active?'active':'inactive')+'" style="background:'+color+'"></div>',iconSize:[24,24],iconAnchor:[12,12]});}
 
 // --- WebAudio ---
 function connectSingleWindow(win){
     if(win._connected || !source) return;
 
     const gain = audioCtx.createGain();
+    const lowpass = audioCtx.createBiquadFilter();
+    lowpass.type='lowpass';
+    lowpass.frequency.value=12000; // динамически обновим ниже
     const panner = audioCtx.createPanner();
     panner.panningModel='HRTF';
     panner.distanceModel='inverse';
-    panner.refDistance=1;
-    panner.maxDistance=500;
-    panner.rolloffFactor=2;
+    panner.refDistance=2;
+    panner.maxDistance=1000;
+    panner.rolloffFactor=3;
 
-    // Преобразуем lat/lng в X/Z
+    // Начальная позиция
     const userPos = userMarker.getLatLng();
-    const dx = (win.lat - userPos.lat)*1000;
-    const dz = (win.lng - userPos.lng)*1000;
+    let dx = (win.lat - userPos.lat)*1000;
+    let dz = (win.lng - userPos.lng)*1000;
     panner.setPosition(dx,0,dz);
 
     source.connect(gain);
-    gain.connect(panner);
+    gain.connect(lowpass);
+    lowpass.connect(panner);
     panner.connect(audioCtx.destination);
 
     win._gain = gain;
     win._panner = panner;
+    win._lowpass = lowpass;
     win._connected = true;
 }
 
@@ -89,14 +95,15 @@ function updateActiveWindowsByUser(userPos){
         w._gain.gain.setTargetAtTime(target,now,fadeTime);
 
         if(w._panner){
-            const dx = (w.lat - userPos.lat)*1000;
-            const dz = (w.lng - userPos.lng)*1000;
+            let dx = (w.lat - userPos.lat)*1000 + (Math.random()-0.5)*2; // лёгкое колебание
+            let dz = (w.lng - userPos.lng)*1000 + (Math.random()-0.5)*2;
             w._panner.setPosition(dx,0,dz);
         }
+        if(w._lowpass) w._lowpass.frequency.value = 5000 + (w._dist<100?7000:0);
 
         if(w.marker && w.marker._icon){
             const div=w.marker._icon.querySelector('.pulse');
-            if(div){div.className='pulse'+(target>0?'':' inactive');}
+            if(div) div.className='pulse '+(target>0?'active':'inactive');
         }
     });
 }
@@ -143,17 +150,18 @@ function createTestWindows(){
         const lat = pos.lat+off[0], lng = pos.lng+off[1];
         const color=['blue','green','purple','orange','gold'][i%5];
         const marker=L.marker([lat,lng],{icon:createPulsingIcon(color,false)}).addTo(map).bindPopup('Источник '+(i+1));
-        osmWindows.push({lat,lng,type:'test',marker,_connected:false,_gain:null,_panner:null});
+        osmWindows.push({lat,lng,type:'test',marker,_connected:false,_gain:null,_panner:null,_lowpass:null});
     });
 }
 
 // --- Инициализация ---
 createTestWindows();
 updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
-updateStatus('Тестовые источники созданы. Можно проигрывать музыку с эффектами.');
+updateStatus('Тестовые источники созданы. Можно проигрывать музыку с реалистичными эффектами.');
 </script>
 </body>
 </html>
+
 
 
 
