@@ -2,7 +2,7 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8" />
-<title>GeoSound Street Reflections</title>
+<title>GeoSound Street Reflections Fixed</title>
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
 <style>
@@ -52,11 +52,14 @@ function createPulsingIcon(color,active=true){return L.divIcon({className:'pulsi
 
 // --- WebAudio ---
 let convolverNode=null;
-// короткий IR встроен в base64 (mono, 0.4 сек) имитация улицы/отражений
 const irBase64 = "UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQAAAAA=";
-function loadIR(){
+function loadIR(callback){
     const bytes = Uint8Array.from(atob(irBase64),c=>c.charCodeAt(0));
-    audioCtx.decodeAudioData(bytes.buffer, buf => { convolverNode = audioCtx.createConvolver(); convolverNode.buffer = buf; });
+    audioCtx.decodeAudioData(bytes.buffer, buf => {
+        convolverNode = audioCtx.createConvolver();
+        convolverNode.buffer = buf;
+        if(callback) callback();
+    });
 }
 
 function connectSingleWindow(win){
@@ -92,10 +95,14 @@ function connectSingleWindow(win){
     source.connect(gain);
     gain.connect(lowpass);
 
+    // Подключение ConvolverNode только после загрузки IR
     if(convolverNode){
         lowpass.connect(convolverNode);
         convolverNode.connect(reflectionGain);
         reflectionGain.connect(reflectionPanner);
+        reflectionPanner.connect(audioCtx.destination);
+    } else {
+        lowpass.connect(reflectionPanner);
         reflectionPanner.connect(audioCtx.destination);
     }
 
@@ -151,26 +158,28 @@ document.getElementById('fileInput').addEventListener('change', e => {
 document.getElementById('playBtn').onclick = function(){
     if(!selectedFile) return alert('Выберите файл');
     if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-    loadIR();
-    if(!source){
-        const reader = new FileReader();
-        reader.onload = function(e){
-            audioCtx.decodeAudioData(e.target.result, function(buffer){
-                source = audioCtx.createBufferSource();
-                source.buffer = buffer;
-                source.loop = true;
 
-                osmWindows.forEach(win=>connectSingleWindow(win));
+    loadIR(() => {
+        if(!source){
+            const reader = new FileReader();
+            reader.onload = function(e){
+                audioCtx.decodeAudioData(e.target.result, function(buffer){
+                    source = audioCtx.createBufferSource();
+                    source.buffer = buffer;
+                    source.loop = true;
 
-                source.start();
-                isPlaying=true; paused=false;
-                updateStatus('Проигрывание: включено');
-                updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
-            }, function(err){ console.error('decodeAudioData error', err); });
-        };
-        reader.readAsArrayBuffer(selectedFile);
-    } else if(paused){audioCtx.resume(); paused=false; updateStatus('Проигрывание: продолжено');}
-    else{audioCtx.suspend(); paused=true; updateStatus('Пауза');}
+                    osmWindows.forEach(win=>connectSingleWindow(win));
+
+                    source.start();
+                    isPlaying=true; paused=false;
+                    updateStatus('Проигрывание: включено');
+                    updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});
+                });
+            };
+            reader.readAsArrayBuffer(selectedFile);
+        } else if(paused){audioCtx.resume(); paused=false; updateStatus('Проигрывание: продолжено');}
+        else{audioCtx.suspend(); paused=true; updateStatus('Пауза');}
+    });
 }
 
 document.getElementById('activeCountSlider').addEventListener('input', e => {activeCount=parseInt(e.target.value);document.getElementById('activeCountVal').textContent=activeCount;updateActiveWindowsByUser({lat:userMarker.getLatLng().lat,lng:userMarker.getLatLng().lng});});
@@ -195,6 +204,8 @@ updateStatus('Тестовые источники созданы. Можно п�
 </script>
 </body>
 </html>
+
+
 
 
 
