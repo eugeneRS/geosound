@@ -165,7 +165,7 @@ async function setupAudio() {
             console.log('AudioContext resumed:', audioCtx.state);
         } catch (err) {
             console.error('Failed to resume AudioContext:', err);
-            updateStatus('Ошибка возобновления AudioContext');
+            updateStatus('Ошибка возобновления AudioContext. Нажмите "Играть" снова.');
             return false;
         }
     }
@@ -309,7 +309,7 @@ const updateActiveWindowsByUser = debounce(async (userPos) => {
             console.log('AudioContext resumed in update:', audioCtx.state);
         } catch (err) {
             console.error('Failed to resume AudioContext:', err);
-            updateStatus('Ошибка возобновления AudioContext');
+            updateStatus('Ошибка возобновления AudioContext. Нажмите "Играть" снова.');
             return;
         }
     }
@@ -410,11 +410,16 @@ document.getElementById('fileInput').addEventListener('change', async (e) => {
         }
         updateStatus(`Загрузка: ${selectedFile.name}`);
         try {
-            await setupAudio();
+            console.log(`Selected file: ${selectedFile.name}, type: ${selectedFile.type}, size: ${selectedFile.size} bytes`);
+            if (!audioCtx) {
+                await setupAudio();
+            }
             const arrayBuffer = await selectedFile.arrayBuffer();
             audioBuffer = await audioCtx.decodeAudioData(arrayBuffer, 
                 buffer => buffer,
-                err => { throw new Error(`Ошибка декодирования: ${err.message || 'неизвестная ошибка'}`); }
+                err => { 
+                    throw new Error(`Ошибка декодирования: ${err.message || 'невозможно декодировать файл. Попробуйте WAV или другой MP3 с битрейтом 128-320 кбит/с, частотой 44.1 кГц.'}`); 
+                }
             );
             updateStatus(`Выбран: ${selectedFile.name}`);
             document.getElementById('playBtn').disabled = false;
@@ -430,7 +435,7 @@ document.getElementById('fileInput').addEventListener('change', async (e) => {
             }
         } catch (err) {
             console.error('Audio decode error:', err);
-            updateStatus(`Ошибка декодирования аудио: ${err.message}`);
+            updateStatus(`Ошибка декодирования аудио: ${err.message}. Попробуйте конвертировать файл в WAV или MP3 с битрейтом 128-320 кбит/с, частотой 44.1 кГц (например, через ffmpeg).`);
             selectedFile = null;
             audioBuffer = null;
             document.getElementById('playBtn').disabled = true;
@@ -470,11 +475,13 @@ document.getElementById('playBtn').addEventListener('click', async () => {
                 const arrayBuffer = await selectedFile.arrayBuffer();
                 audioBuffer = await audioCtx.decodeAudioData(arrayBuffer, 
                     buffer => buffer,
-                    err => { throw new Error(`Ошибка декодирования: ${err.message || 'неизвестная ошибка'}`); }
+                    err => { 
+                        throw new Error(`Ошибка декодирования: ${err.message || 'невозможно декодировать файл. Попробуйте WAV или другой MP3 с битрейтом 128-320 кбит/с, частотой 44.1 кГц.'}`); 
+                    }
                 );
             } catch (err) {
                 console.error('Audio decode error:', err);
-                updateStatus(`Ошибка декодирования аудио: ${err.message}`);
+                updateStatus(`Ошибка декодирования аудио: ${err.message}. Попробуйте конвертировать файл в WAV или MP3 с битрейтом 128-320 кбит/с, частотой 44.1 кГц (например, через ffmpeg).`);
                 return;
             }
         }
@@ -524,7 +531,7 @@ setInterval(async () => {
             updateStatus('Воспроизведение возобновлено');
         } catch (err) {
             console.error('Auto-resume failed:', err);
-            updateStatus('Ошибка возобновления AudioContext');
+            updateStatus('Ошибка возобновления AudioContext. Нажмите "Играть" снова.');
         }
     }
 }, 1000);
