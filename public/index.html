@@ -77,8 +77,8 @@ function debounce(func, wait) {
 }
 
 // --- Кэширование OSM данных ---
-function getCachedOSMData(lat, lng) {
-    const cacheKey = `osm_${lat.toFixed(4)}_${lng.toFixed(4)}`;
+function getCachedOSMData(lat, lng, radius) {
+    const cacheKey = `osm_${lat.toFixed(4)}_${lng.toFixed(4)}_r${radius}`;
     const cached = localStorage.getItem(cacheKey);
     if (cached) {
         const { data, timestamp } = JSON.parse(cached);
@@ -90,8 +90,8 @@ function getCachedOSMData(lat, lng) {
     return null;
 }
 
-function setCachedOSMData(lat, lng, data) {
-    const cacheKey = `osm_${lat.toFixed(4)}_${lng.toFixed(4)}`;
+function setCachedOSMData(lat, lng, radius, data) {
+    const cacheKey = `osm_${lat.toFixed(4)}_${lng.toFixed(4)}_r${radius}`;
     localStorage.setItem(cacheKey, JSON.stringify({ data, timestamp: Date.now() }));
 }
 
@@ -100,7 +100,7 @@ function createFallbackSources(userPos) {
     const sources = [];
     for (let i = 0; i < 3; i++) {
         const angle = (i / 3) * 2 * Math.PI;
-        const distance = 50 / 111000; // 50 метров в градусах
+        const distance = Math.min(50, activationDistance / 2) / 111000; // Половина радиуса активации
         const lat = userPos.lat + distance * Math.cos(angle);
         const lon = userPos.lng + distance * Math.sin(angle);
         sources.push({
@@ -215,15 +215,16 @@ async function connectSingleWindow(win, buffer, offset = 0) {
 
 // --- Источники звука ---
 async function fetchOSMData(lat, lng) {
-    const cachedData = getCachedOSMData(lat, lng);
+    console.log(`Fetching OSM data for lat=${lat.toFixed(4)}, lng=${lng.toFixed(4)}, radius=${activationDistance}m`);
+    const cachedData = getCachedOSMData(lat, lng, activationDistance);
     if (cachedData) return cachedData;
 
     const overpassUrl = 'https://overpass-api.de/api/interpreter';
     const query = `
         [out:json][timeout:10];
         (
-            way["building"](around:300,${lat},${lng});
-            node["amenity"~"cafe|bar"](around:300,${lat},${lng});
+            way["building"](around:${activationDistance},${lat},${lng});
+            node["amenity"~"cafe|bar"](around:${activationDistance},${lat},${lng});
         );
         out center;
     `;
@@ -239,7 +240,7 @@ async function fetchOSMData(lat, lng) {
         if (!data.elements || data.elements.length === 0) {
             console.warn('No OSM elements found, using fallback sources');
             const fallback = createFallbackSources({ lat, lng });
-            setCachedOSMData(lat, lng, fallback);
+            setCachedOSMData(lat, lng, activationDistance, fallback);
             return fallback;
         }
         const sources = data.elements.map((el, i) => ({
@@ -249,13 +250,13 @@ async function fetchOSMData(lat, lng) {
             type: el.tags?.['building'] ? 'building' : el.tags?.['amenity'],
             name: el.tags?.['name'] || `Источник ${i+1}`
         }));
-        setCachedOSMData(lat, lng, sources);
+        setCachedOSMData(lat, lng, activationDistance, sources);
         return sources;
     } catch (err) {
         console.error('OSM fetch error:', err);
         updateStatus(`Ошибка загрузки данных OSM: ${err.message}`);
         const fallback = createFallbackSources({ lat, lng });
-        setCachedOSMData(lat, lng, fallback);
+        setCachedOSMData(lat, lng, activationDistance, fallback);
         return fallback;
     }
 }
@@ -296,7 +297,7 @@ async function createSoundSources(userPos) {
             _dist: distanceMeters(userPos.lat, userPos.lng, src.lat, src.lon)
         });
     });
-    console.log(`Generated ${osmWindows.length} sound sources around lat=${userPos.lat.toFixed(4)}, lng=${userPos.lng.toFixed(4)}`);
+    console.log(`Generated ${osmWindows.length} sound sources around lat=${userPos.lat.toFixed(4)}, lng=${userPos.lng.toFixed(4)}, radius=${activationDistance}m`);
     updateStatus(`Загружено ${osmWindows.length} источников звука`);
 }
 
@@ -494,6 +495,11 @@ document.getElementById('playBtn').addEventListener('click', async () => {
     }
 });
 
+const updateSourcesByDistance = debounce(async (userPos) => {
+    await createSoundSources(userPos);
+    updateActiveWindowsByUser(userPos);
+}, 500);
+
 document.getElementById('activeCountSlider').addEventListener('input', e => {
     activeCount = parseInt(e.target.value);
     document.getElementById('activeCountVal').textContent = activeCount;
@@ -510,10 +516,10 @@ document.getElementById('activationDistanceSlider').addEventListener('input', e 
     document.getElementById('activationDistanceVal').textContent = activationDistance;
     console.log(`Activation distance set to: ${activationDistance}m`);
     if (userMarker) {
-        updateActiveWindowsByUser(userMarker.getLatLng());
+        updateSourcesByDistance(userMarker.getLatLng());
     } else {
         console.warn('userMarker is undefined in activationDistanceSlider');
-        updateActiveWindowsByUser({ lat: 59.9343, lng: 30.3351 });
+        updateSourcesByDistance({ lat: 59.9343, lng: 30.3351 });
     }
 });
 
