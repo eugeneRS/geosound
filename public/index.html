@@ -27,6 +27,7 @@ input[type=range] { width:120px; vertical-align:middle; }
 <button id="chooseBtn">🎵 Выбрать песню</button>
 <input id="fileInput" type="file" accept="audio/mpeg,audio/wav" aria-label="Выбрать аудиофайл">
 <button id="playBtn" disabled>▶️ Играть</button>
+<button id="retryGeoBtn">🔄 Обновить геолокацию</button>
 <label for="activeCountSlider">Активные источники: <span id="activeCountVal">1</span></label>
 <input type="range" id="activeCountSlider" min="1" max="10" value="1" aria-label="Количество активных источников звука">
 <label for="activationDistanceSlider">Расстояние активации (м): <span id="activationDistanceVal">200</span></label>
@@ -509,6 +510,11 @@ document.getElementById('activationDistanceSlider').addEventListener('input', e 
     }
 });
 
+document.getElementById('retryGeoBtn').addEventListener('click', () => {
+    updateStatus('Попытка обновления геолокации...');
+    startGeolocation();
+});
+
 // --- Периодическая проверка AudioContext ---
 setInterval(async () => {
     if (audioCtx && isPlaying && !paused && audioCtx.state === 'suspended') {
@@ -531,65 +537,126 @@ window.addEventListener('beforeunload', () => {
 
 // --- Привязка геолокации ---
 function startGeolocation() {
-    if (navigator.geolocation) {
-        navigator.geolocation.watchPosition(
-            (position) => {
-                const newPos = { lat: position.coords.latitude, lng: position.coords.longitude };
-                console.log(`Geolocation update: lat=${newPos.lat.toFixed(6)}, lng=${newPos.lng.toFixed(6)}`);
-                userMarker.setLatLng(newPos);
-                map.setView(newPos, 16);
-                updateActiveWindowsByUser(newPos);
-                if (!lastSourcePos || distanceMeters(lastSourcePos.lat, lastSourcePos.lng, newPos.lat, newPos.lng) > 10) {
-                    updateStatus('Обновление источников по геолокации...');
-                    createSoundSources(newPos);
-                    lastSourcePos = newPos;
-                }
-            },
-            (err) => {
-                console.error('Geolocation error:', err);
-                updateStatus(`Ошибка геолокации: ${err.message}`);
-            },
-            { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
-        );
-    } else {
-        updateStatus('Геолокация не поддерживается');
+    if (!navigator.geolocation) {
+        updateStatus('Геолокация не поддерживается браузером');
+        return;
     }
-}
-
-// --- Инициализация ---
-(async () => {
-    if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-            (position) => {
-                const initialPos = { lat: position.coords.latitude, lng: position.coords.longitude };
-                console.log(`Initial geolocation: lat=${initialPos.lat.toFixed(6)}, lng=${initialPos.lng.toFixed(6)}`);
-                map.setView(initialPos, 16);
-                userMarker.setLatLng(initialPos);
-                createSoundSources(initialPos);
-                lastSourcePos = initialPos;
-                startGeolocation();
-                updateStatus('Геолокация инициализирована. Выберите MP3 или WAV файл.');
-            },
-            (err) => {
-                console.error('Initial geolocation error:', err);
-                updateStatus(`Ошибка начальной геолокации: ${err.message}. Используется позиция по умолчанию.`);
-                const defaultPos = { lat: 59.9343, lng: 30.3351 };
-                map.setView(defaultPos, 16);
-                userMarker.setLatLng(defaultPos);
-                createSoundSources(defaultPos);
-                lastSourcePos = defaultPos;
-                startGeolocation();
-            },
-            { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
-        );
-    } else {
-        updateStatus('Геолокация не поддерживается. Используется позиция по умолчанию.');
+    if (window.location.protocol !== 'https:' && window.location.hostname !== 'localhost') {
+        updateStatus('Геолокация требует HTTPS. Используется позиция по умолчанию.');
         const defaultPos = { lat: 59.9343, lng: 30.3351 };
         map.setView(defaultPos, 16);
         userMarker.setLatLng(defaultPos);
         createSoundSources(defaultPos);
         lastSourcePos = defaultPos;
+        return;
     }
+    navigator.geolocation.getCurrentPosition(
+        (position) => {
+            const newPos = { lat: position.coords.latitude, lng: position.coords.longitude };
+            console.log(`Geolocation update: lat=${newPos.lat.toFixed(6)}, lng=${newPos.lng.toFixed(6)}`);
+            userMarker.setLatLng(newPos);
+            map.setView(newPos, 16);
+            updateActiveWindowsByUser(newPos);
+            if (!lastSourcePos || distanceMeters(lastSourcePos.lat, lastSourcePos.lng, newPos.lat, newPos.lng) > 10) {
+                updateStatus('Обновление источников по геолокации...');
+                createSoundSources(newPos);
+                lastSourcePos = newPos;
+            }
+        },
+        (err) => {
+            let errMsg = 'Ошибка геолокации: ';
+            switch (err.code) {
+                case err.PERMISSION_DENIED:
+                    errMsg += 'Доступ к геолокации запрещен. Разрешите доступ в настройках браузера.';
+                    break;
+                case err.POSITION_UNAVAILABLE:
+                    errMsg += 'Позиция недоступна. Проверьте GPS или подключение.';
+                    break;
+                case err.TIMEOUT:
+                    errMsg += 'Таймаут геолокации. Попробуйте снова.';
+                    break;
+                default:
+                    errMsg += err.message || 'Неизвестная ошибка';
+            }
+            console.error('Geolocation error:', err);
+            updateStatus(errMsg);
+        },
+        { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
+    );
+    navigator.geolocation.watchPosition(
+        (position) => {
+            const newPos = { lat: position.coords.latitude, lng: position.coords.longitude };
+            console.log(`Geolocation update: lat=${newPos.lat.toFixed(6)}, lng=${newPos.lng.toFixed(6)}`);
+            userMarker.setLatLng(newPos);
+            map.setView(newPos, 16);
+            updateActiveWindowsByUser(newPos);
+            if (!lastSourcePos || distanceMeters(lastSourcePos.lat, lastSourcePos.lng, newPos.lat, newPos.lng) > 10) {
+                updateStatus('Обновление источников по геолокации...');
+                createSoundSources(newPos);
+                lastSourcePos = newPos;
+            }
+        },
+        (err) => {
+            let errMsg = 'Ошибка отслеживания геолокации: ';
+            switch (err.code) {
+                case err.PERMISSION_DENIED:
+                    errMsg += 'Доступ к геолокации запрещен. Разрешите доступ в настройках браузера.';
+                    break;
+                case err.POSITION_UNAVAILABLE:
+                    errMsg += 'Позиция недоступна. Проверьте GPS или подключение.';
+                    break;
+                case err.TIMEOUT:
+                    errMsg += 'Таймаут геолокации. Попробуйте снова.';
+                    break;
+                default:
+                    errMsg += err.message || 'Неизвестная ошибка';
+            }
+            console.error('Geolocation watch error:', err);
+            updateStatus(errMsg);
+        },
+        { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
+    );
+}
+
+// --- Инициализация ---
+map = L.map('map').setView([59.9343, 30.3351], 16);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap' }).addTo(map);
+userMarker = L.marker([59.9343, 30.3351], { draggable: true }).addTo(map).bindPopup('Слушатель');
+userMarker.on('drag', e => updateActiveWindowsByUser({ lat: e.latlng.lat, lng: e.latlng.lng }));
+userMarker.on('dragend', async (e) => {
+    if (!userMarker) {
+        console.error('userMarker is undefined in dragend');
+        return;
+    }
+    const newPos = userMarker.getLatLng();
+    console.log('Dragend position:', newPos);
+    if (!lastSourcePos || distanceMeters(lastSourcePos.lat, lastSourcePos.lng, newPos.lat, newPos.lng) > 10) {
+        updateStatus('Обновление источников звука...');
+        await createSoundSources(newPos);
+        lastSourcePos = newPos;
+        updateActiveWindowsByUser(newPos);
+    }
+});
+
+(async () => {
+    if (!navigator.geolocation) {
+        updateStatus('Геолокация не поддерживается. Используется позиция по умолчанию.');
+        const defaultPos = { lat: 59.9343, lng: 30.3351 };
+        map.setView(defaultPos, 16);
+        userMarker.setLatLng(defaultPos);
+        await createSoundSources(defaultPos);
+        lastSourcePos = defaultPos;
+    } else if (window.location.protocol !== 'https:' && window.location.hostname !== 'localhost') {
+        updateStatus('Геолокация требует HTTPS. Используется позиция по умолчанию.');
+        const defaultPos = { lat: 59.9343, lng: 30.3351 };
+        map.setView(defaultPos, 16);
+        userMarker.setLatLng(defaultPos);
+        await createSoundSources(defaultPos);
+        lastSourcePos = defaultPos;
+    } else {
+        startGeolocation();
+    }
+    updateStatus('Готово. Выберите MP3 или WAV файл для воспроизведения.');
 })();
 </script>
 </body>
